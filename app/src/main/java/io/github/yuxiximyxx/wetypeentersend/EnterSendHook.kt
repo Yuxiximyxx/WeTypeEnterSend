@@ -13,7 +13,7 @@ import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
 /**
- * 微信输入法「回车发送 · 全局版」（v1.0.5）。
+ * 微信输入法「回车发送 · 全局版」（v1.0.6）。
  *
  * 前史（真机日志定案）：
  * - v1.0.0：install 里 findAndHookMethod(m1, "q") exact 解析
@@ -73,6 +73,20 @@ import java.lang.reflect.Modifier
  *   类名、mode 原值（读不到写明哪一步失败）、Triple 两
  *   文案实值、宿主换行串实值、比对结论与出口原因一行
  *   打全；改写逻辑本身一字未动。
+ *
+ * v1.0.6（v1.0.5 真机定案）：q 被调用 8 次、hook 与决策类
+ * 全对，但改写 8/8 死在第一道结构门 exit=structure-unknown
+ * ——旧识别按字段「声明类型」找 mode（Integer）与文案
+ * （String）/图标旗（Boolean），而 lc.n 是混淆后的
+ * kotlin.Pair、其 Triple 同理，泛型擦除后实例字段的声明
+ * 类型全是 Object，注定一个都找不到，mode 与文案一次都
+ * 没被读到。本版只改这一处识别：字段改按「运行时值的
+ * 类型」分类（Number=mode、String=文案、Boolean=图标旗），
+ * 槽位下标随之记下；重建时按字段声明序回填（新 Triple 回
+ * 它原来的槽、actionMode 回 mode 原槽、Triple 内两文案回
+ * 各自的 String 槽）。mode==2 门、文案比对、r() 取动作
+ * 模式、会话标记、K 改参等后续逻辑一字未动；v1.0.5 的
+ * q diag 行保留，这次应能打出真实 mode 与文案值。
  *
  * 其余保留：K 改参（会话标记为真且 actionType 属于 {0, 1}
  * 时改 4）、会话标记与 onStartInputView/onFinishInput
@@ -428,13 +442,15 @@ class EnterSendHook : IXposedHookLoadPackage {
     }
 
     /**
-     * q() 返回值改写：换行态 → 发送态。改写逻辑与 v1.0.4
-     * 一字未动，v1.0.5 只在每个出口前并入一行入口诊断。
-     * 返回结构 Pair<Triple<文案1, 文案2, 默认图标>, actionMode>。
-     * 读写全走反射且不依赖混淆访问器名：Pair 的两个字段按
-     * 类型认（Integer 的是 mode、另一个是 Triple），Triple 的
-     * 三个字段按类型认（Boolean 的是图标旗、两个 String 按
-     * 声明序是文案 1/2）；重建走各自的声明构造器。
+     * q() 返回值改写：换行态 → 发送态。v1.0.5 起每个出口前
+     * 并入一行入口诊断。返回结构 Pair<Triple<文案1, 文案2,
+     * 默认图标>, actionMode>。读写全走反射且不依赖混淆访问
+     * 器名：v1.0.6 起字段按「运行时值的类型」认（lc.n 与其
+     * Triple 泛型擦除后字段声明类型全是 Object，按声明类型
+     * 认在 v1.0.5 真机 8/8 落空）——Pair 里 Number 值是
+     * mode、另一个非空对象是 Triple；Triple 里两个 String
+     * 值按声明序是文案 1/2、Boolean 值是图标旗。重建走各自
+     * 的声明构造器、按字段声明序回填到原槽位。
      */
     private fun rewriteEnterKey(
         param: XC_MethodHook.MethodHookParam,
@@ -479,6 +495,9 @@ class EnterSendHook : IXposedHookLoadPackage {
             return
         }
 
+        // v1.0.6：字段识别按运行时值的类型，不再按声明类型。
+        // lc.n（混淆 kotlin.Pair）两字段声明类型都是 Object，
+        // 旧写法在这里注定落空（v1.0.5 真机 8/8）。
         val pairFields = result.javaClass.declaredFields
             .filter { !Modifier.isStatic(it.modifiers) }
         if (pairFields.size < 2) {
@@ -486,69 +505,66 @@ class EnterSendHook : IXposedHookLoadPackage {
             diag("structure-unknown")
             return
         }
-        val modeField = pairFields.firstOrNull {
-            it.type == Integer::class.java ||
-                it.type == Int::class.javaPrimitiveType
+        pairFields.forEach { it.isAccessible = true }
+        val pairValues = pairFields.map { it.get(result) }
+        var modeIndex = -1
+        var tripleIndex = -1
+        for (i in pairValues.indices) {
+            val v = pairValues[i]
+            if (v is Number) {
+                if (modeIndex < 0) modeIndex = i
+            } else if (v != null) {
+                if (tripleIndex < 0) tripleIndex = i
+            }
         }
-        if (modeField == null) {
-            diagMode = "<unread: no Integer field in pair>"
+        if (modeIndex < 0) {
+            diagMode = "<unread: no Number-valued field in pair>"
             diag("structure-unknown")
             return
         }
-        val tripleField = pairFields.firstOrNull { it !== modeField }
-        if (tripleField == null) {
-            diagMode = "<unread: no non-mode field in pair>"
+        if (tripleIndex < 0) {
+            diagLabels = "<unread: no non-null object field in pair>"
             diag("structure-unknown")
             return
         }
-        modeField.isAccessible = true
-        tripleField.isAccessible = true
-        val mode = (modeField.get(result) as? Number)?.toInt()
-        if (mode == null) {
-            diagMode = "<unread: mode field is not a Number>"
-            diag("structure-unknown")
-            return
-        }
+        val mode = (pairValues[modeIndex] as Number).toInt()
         diagMode = mode.toString()
         if (mode != MODE_NEWLINE) {
             diag("mode-not-2")
             return
         }
-        val triple = tripleField.get(result)
-        if (triple == null) {
-            diagLabels = "<unread: triple is null>"
-            diag("structure-unknown")
-            return
-        }
+        val triple = pairValues[tripleIndex]!!
 
+        // Triple 同理按运行时值分类：两个 String 是文案（按
+        // 字段声明序定 1/2）、一个 Boolean 是图标旗。
         val tripleFields = triple.javaClass.declaredFields
             .filter { !Modifier.isStatic(it.modifiers) }
-        val stringFields = tripleFields.filter { it.type == String::class.java }
-        val iconField = tripleFields.firstOrNull {
-            it.type == Boolean::class.java ||
-                it.type == Boolean::class.javaPrimitiveType
-        }
-        if (iconField == null) {
-            diagLabels = "<unread: no Boolean field in triple>"
+        if (tripleFields.size < 3) {
+            diagLabels = "<unread: triple has ${tripleFields.size} instance fields>"
             diag("structure-unknown")
             return
         }
-        if (stringFields.size < 2) {
-            diagLabels = "<unread: triple has ${stringFields.size} String fields>"
+        tripleFields.forEach { it.isAccessible = true }
+        val tripleValues = tripleFields.map { it.get(triple) }
+        val stringIndices = tripleValues.indices
+            .filter { tripleValues[it] is String }
+        var iconIndex = -1
+        for (i in tripleValues.indices) {
+            if (tripleValues[i] is Boolean && iconIndex < 0) iconIndex = i
+        }
+        if (iconIndex < 0) {
+            diagLabels = "<unread: no Boolean-valued field in triple>"
             diag("structure-unknown")
             return
         }
-        stringFields.forEach { it.isAccessible = true }
-        iconField.isAccessible = true
-        val text1 = stringFields[0].get(triple) as? String
-        val text2 = stringFields[1].get(triple) as? String
-        if (text1 == null || text2 == null) {
-            diagLabels = "<unread: a label field is not a String>"
+        if (stringIndices.size < 2) {
+            diagLabels = "<unread: triple has ${stringIndices.size} String-valued fields>"
             diag("structure-unknown")
             return
         }
+        val text1 = tripleValues[stringIndices[0]] as String
+        val text2 = tripleValues[stringIndices[1]] as String
         diagLabels = "[$text1 | $text2]"
-        val useDefaultIcon = iconField.get(triple)
 
         // 只改真正的换行态：「完成」「确定」等同样 mode==2 的状态
         // 文案不是换行串，放过（宿主 B1 的确认态文案是「确认」）。
@@ -579,22 +595,39 @@ class EnterSendHook : IXposedHookLoadPackage {
         }
 
         val sendStr = hostString(context, "key_action_send", "发送")
+        // 重建按字段声明序回填：Triple 的两个 String 槽换发送
+        // 串、其余槽（含图标旗）回原值；Pair 的 Triple 槽放新
+        // Triple、mode 槽放 actionMode、其余槽回原值。
+        val newTripleValues = Array<Any?>(tripleValues.size) { i ->
+            if (i == stringIndices[0] || i == stringIndices[1]) {
+                sendStr
+            } else {
+                tripleValues[i]
+            }
+        }
         val tripleCtor = triple.javaClass.declaredConstructors
-            .firstOrNull { it.parameterTypes.size == 3 }
+            .firstOrNull { it.parameterTypes.size == tripleValues.size }
         if (tripleCtor == null) {
             diag("structure-unknown")
             return
         }
         tripleCtor.isAccessible = true
-        val newTriple = tripleCtor.newInstance(sendStr, sendStr, useDefaultIcon)
+        val newTriple = tripleCtor.newInstance(*newTripleValues)
+        val newPairValues = Array<Any?>(pairValues.size) { i ->
+            when (i) {
+                modeIndex -> actionMode
+                tripleIndex -> newTriple
+                else -> pairValues[i]
+            }
+        }
         val pairCtor = result.javaClass.declaredConstructors
-            .firstOrNull { it.parameterTypes.size == 2 }
+            .firstOrNull { it.parameterTypes.size == pairValues.size }
         if (pairCtor == null) {
             diag("structure-unknown")
             return
         }
         pairCtor.isAccessible = true
-        param.result = pairCtor.newInstance(newTriple, actionMode)
+        param.result = pairCtor.newInstance(*newPairValues)
         sessionRewritten = true
         diag("rewritten")
         val now = System.currentTimeMillis()

@@ -122,7 +122,7 @@ private fun SettingsScreen() {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "微信输入法：" + (wetypeVersion?.let { "$it（适配目标 4.0.1）" }
+                        text = "微信输入法：" + (wetypeVersion?.let { "$it（适配 4.0.2 · 运行时结构定位）" }
                             ?: "未安装"),
                     )
                     Spacer(Modifier.height(6.dp))
@@ -152,7 +152,8 @@ private fun SettingsScreen() {
                             "本模块把同一套发送决策扩到所有应用：回车键进入发送态，发送走输入法" +
                             "自己的通道，长按仍是换行。笔记、文档这类多行编辑器里回车同样会变" +
                             "发送、换行用长按，这是「全局生效」的代价。\n\n" +
-                            "仅适配微信输入法 4.0.1，版本不符时模块只打日志、不做改动。" +
+                            "适配微信输入法 4.0.2：决策点按运行时结构定位、不写死类名，" +
+                            "结构对不上时模块只打日志、不做改动。" +
                             "排查日志：LSPosed 日志里搜 [EnterSend]。",
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )

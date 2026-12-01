@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/WeTypeEnterSend-1.0.5-release.apk
+          cp "$SRC" dist/WeTypeEnterSend-1.0.6-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/WeTypeEnterSend-1.0.5-release.apk
+          "$SDK/apksigner" verify --print-certs dist/WeTypeEnterSend-1.0.6-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,28 +68,32 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.5
-          name: WeTypeEnterSend 1.0.5 — 微信输入法回车发送，全局生效
+          tag_name: v1.0.6
+          name: WeTypeEnterSend 1.0.6 — 微信输入法回车发送，全局生效
           body: |
-            ## 微信输入法回车发送（全局）1.0.5
+            ## 微信输入法回车发送（全局）1.0.6
 
-            法医版。v1.0.4 真机日志定案：短按改写的 hook 装对了
-            却零改写、旧日志分不清卡在哪一步；长按的提交调用没
-            报错、日志报了成功，文本却没落地。本版两处改动：
+            v1.0.5 真机日志定案：短按改写的 hook 与决策类都对、
+            决策方法确实被调用，但改写每次都死在第一道结构
+            门——旧代码按字段的「声明类型」找模式值与键面文
+            案，而微信输入法 4.0.2 里这份返回值是混淆后的
+            数据结构，字段声明类型全被擦除成 Object，注定一
+            个都找不到。本版只修这一处：
 
-            - 长按提交换顺序：先走公开的 InputConnection 提交
-              并记下返回值，真失败了才走宿主内部接口，且内部
-              接口这次会把命中的方法签名和返回值都打进日志。
-            - 短按改写加入口诊断：每次决策都会在日志里留一行
-              现场（模式值、键面文案、比对结论、退出原因），
-              改写逻辑本身没动。
+            - 字段识别改按运行时值的类型（数字=模式、字符
+              串=文案、布尔=图标标记），重建时按原槽位回填；
+              模式判断、文案比对、发送动作取值等后续逻辑
+              一字未动，入口诊断行保留。
+            - 设置页适配文案纠正为微信输入法 4.0.2（如实标
+              明按运行时结构定位）。
 
             验法：装上后在 LSPosed 里给本模块勾选「微信输入
-            法」作用域 → 强停一次微信输入法 → 在 NagramX 里
-            长按回车试换行、在本来是换行键面的输入框里短按
-            试发送，然后导出 LSPosed 日志发回（这次日志能直
-            接定位卡点，搜 [EnterSend] 看 q diag called 与
-            commitNewLine 两类行）。
+            法」作用域 → 强停一次微信输入法 → 在本来是换行
+            键面的输入框（如 Grok）里短按回车应直接发送、
+            键面变「发送」；在 NagramX 里长按回车试换行。
+            若仍不行，导出 LSPosed 日志发回（搜 [EnterSend]
+            看 q diag called 行，这次应能打出真实模式值与
+            文案）。
 
             关闭办法：设置页关总开关，或在 LSPosed 里
             停用模块后强停微信输入法，即恢复原样。
