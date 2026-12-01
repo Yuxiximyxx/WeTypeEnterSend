@@ -8,9 +8,12 @@ import de.robv.android.xposed.XSharedPreferences
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
+import java.lang.ref.WeakReference
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
 /**
- * 微信输入法「回车发送 · 全局版」（v1.0.3）。
+ * 微信输入法「回车发送 · 全局版」（v1.0.4）。
  *
  * 前史（真机日志定案）：
  * - v1.0.0：install 里 findAndHookMethod(m1, "q") exact 解析
@@ -18,40 +21,47 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage
  *   他测到的全是原生行为。
  * - v1.0.1：install 健壮化后，q 仍挂空（运行时 m1 没有 q）、
  *   长按 d2 触发 51 次全死在 j#getId() 不存在。
- * - v1.0.2（诊断版）拿回运行时真实形态，定案三件套：
- *   ①按键身份：j 的字段 e（String）就是 id、真实 getter 是
- *   K()；longClickable 是字段 V（setter b1(boolean)）。
- *   长按分发经 selfdraw.o 的 d2（exact 命中、触发频繁）；
- *   b.d2 运行时匹配 0 个（b 键盘走继承的 o.d2）。
- *   ②运行时 utils.m1 是另一个类：协程挂起类（父类
- *   kotlin.coroutines.jvm.internal.l），字段 this$0 指向
- *   utils.l0——jadx 里叫 WxImeUIUtil/m1 的决策类（父类
- *   plugin.hld.h、实现 utils.Z）在设备构建里改了名，未定位。
- *   ③设备真实 versionCode 仍未知：v1.0.2 的 host context
- *   路径（ActivityThread.currentApplication）失败。
+ * - v1.0.2（诊断版）拿回运行时真实形态：按键 id 在 j 的字段
+ *   e、真实 getter 是 K()；longClickable 是字段 V；长按分发
+ *   经 selfdraw.o 的 d2（通的）；运行时 utils.m1 是另一个类
+ *   （协程挂起类），决策类在设备构建里改了名。
+ * - v1.0.3：长按改用 K()/字段 e 读 id 后，d2 触发、id 认对，
+ *   但提交换行死在取提交接口：运行时 WxHldService 上没有
+ *   INSTANCE/Companion 静态字段（NoSuchFieldError），且旧
+ *   代码的 InputConnection 兜底写在 wa.e 取到之后、根本没
+ *   轮到执行。同版埋的搜寻把决策类定死（见下）。
  *
- * v1.0.3 两件事：
- * 1. 长按换行真修：只挂 o.d2（去掉 b.d2 无效尝试）。before
- *    里用 K() 读 id（失败回退字段 e），id == "enter" 且总
- *    开关开 → 经宿主提交接口 commitText("\n")，成功置
- *    result = true 吞掉原分发，打 long-press enter 行。
- *    d1 保留（按键下发点），改用同一套 id 读法 + 字段 V 读
- *    longClickable，为 false 时 b1(true) 补门控。
- * 2. 决策类定向搜寻（install 期一次、只打日志不挂钩）：
- *    dump utils.l0 全量签名/字段/父类链；再经宿主
- *    ClassLoader 的 pathList/DexFile 枚举 utils 包顶层类，
- *    父类是 plugin.hld.h 或接口含 utils.Z 的打成
- *    diag decision-class candidate 行（带全部方法签名）。
- *    真实 versionCode 改从 WxHldService 的 K hook 回调里拿
- *    thisObject（Service 即 Context）查，每进程只打一次。
+ * v1.0.4 定案与修法：
+ * 1. 决策类 = utils.l1（设备构建）：候选里唯一同时满足
+ *    「父类 plugin.hld.h + 实现 utils.Z」的类（与 jadx 里
+ *    WxImeUIUtil/m1 的声明逐项对上），且它真有
+ *    q(Context, int)->lc.n（lc.n 即设备构建的 kotlin.Pair，
+ *    与 jadx 的 mc.n 同类）——签名与 jadx q 完全一致；
+ *    l1 里私有 r()->int 也在。本版不再写死类名：install 时
+ *    按结构特征（父类 h + 接口 Z + 声明 q(Context,int)）
+ *    动态定位决策类（已知构建里 m1/l1 都能命中），挂 q 的
+ *    after：结果为换行态（mode==2 且 Triple 两处文案都等于
+ *    宿主「换行」资源串）时，反射调私有 r() 取动作模式、
+ *    文案换「发送」资源串、置会话标记。Pair/Triple 的读写
+ *    全走字段类型/声明序与构造器反射，不依赖混淆访问器名。
+ * 2. 长按提交换实现：不再找静态 INSTANCE/Companion。
+ *    K / onStartInputView / onFinishInput 的 hook 回调里
+ *    捕获 WxHldService 实例（WeakReference）；提交时首选
+ *    宿主自己的提交接口——服务类实现的 wa.e 接口方法
+ *    j(CharSequence, wa.a)（按方法形状反射定位，wa.a 用其
+ *    Kotlin 默认参数合成构造器 (boolean, X, int, marker)
+ *    + mask=2 构造，即宿主源码里 new 的等价物）；兜底走
+ *    service.getCurrentInputConnection().commitText。
+ * 3. 真实版本号改在捕获服务实例时打（onStartInputView
+ *    每个会话必经，不再指望 K 先触发）；只记录不设门控——
+ *    决策类靠结构定位，形状对不上自然挂不上，比写死
+ *    versionCode 更稳。
  *
  * 其余保留：K 改参（会话标记为真且 actionType 属于 {0, 1}
- * 时改 4；标记目前无从置位、属无害保留）、会话标记与
- * onStartInputView/onFinishInput 复位、总开关
- * XSharedPreferences（entersend / enabled，默认开）；
- * summary 诚实计数；死的 q hook 本版去掉，summary 记
- * q=SKIP(decision class unidentified)；日志 tag [EnterSend]
- * 全走 XposedBridge.log；不拦 commitText 管线；全部异常吞掉。
+ * 时改 4）、会话标记与 onStartInputView/onFinishInput
+ * 复位、总开关 XSharedPreferences（entersend / enabled，
+ * 默认开）；summary 诚实计数；日志 tag [EnterSend] 全走
+ * XposedBridge.log；不拦 commitText 管线；全部异常吞掉。
  */
 class EnterSendHook : IXposedHookLoadPackage {
 
@@ -63,21 +73,24 @@ class EnterSendHook : IXposedHookLoadPackage {
         private const val PREFS_NAME = "entersend"
         private const val KEY_ENABLED = "enabled"
         private const val IME_ACTION_SEND = 4
+        private const val MODE_NEWLINE = 2
 
         private const val SERVICE_CLASS = "com.tencent.wetype.plugin.hld.WxHldService"
         private const val SELF_DRAW_O = "com.tencent.wetype.plugin.hld.keyboard.selfdraw.o"
         private const val SELF_DRAW_J = "com.tencent.wetype.plugin.hld.keyboard.selfdraw.j"
-        private const val L0_CLASS = "com.tencent.wetype.plugin.hld.utils.l0"
         private const val UTILS_PREFIX = "com.tencent.wetype.plugin.hld.utils."
         private const val H_CLASS = "com.tencent.wetype.plugin.hld.h"
         private const val Z_INTERFACE = "com.tencent.wetype.plugin.hld.utils.Z"
-        private const val COMMIT_PARAMS_CLASS = "p344wa.CommitTextExtraParams"
 
-        /** 本会话决策改写是否命中过（K 改参的唯一依据；决策类未定位前无从置位）。 */
+        /** 本会话决策改写是否命中过（K 改参的唯一依据）。 */
         @Volatile
         private var sessionRewritten = false
 
-        /** 真实版本号每进程只打一次（从 WxHldService 回调取）。 */
+        /** 捕获到的 WxHldService 实例（提交换行与取版本号用）。 */
+        @Volatile
+        private var serviceRef: WeakReference<Any>? = null
+
+        /** 真实版本号每进程只打一次。 */
         @Volatile
         private var versionLogged = false
 
@@ -96,6 +109,14 @@ class EnterSendHook : IXposedHookLoadPackage {
         @Volatile
         private var enterKeySeenLogged = false
 
+        /** 服务实例还没捕获到就要求提交的提示只打一次。 */
+        @Volatile
+        private var noServiceLogged = false
+
+        /** q 改写日志节流（同一进程最多 3 秒一行）。 */
+        @Volatile
+        private var lastRewriteLogAt = 0L
+
         private fun log(message: String) {
             try {
                 XposedBridge.log("$TAG $message")
@@ -110,6 +131,16 @@ class EnterSendHook : IXposedHookLoadPackage {
                 prefs.getBoolean(KEY_ENABLED, true)
             } catch (t: Throwable) {
                 true
+            }
+        }
+
+        /** 从宿主资源里取字符串（按资源名解析，不硬编码文案）。 */
+        private fun hostString(context: Context, name: String, fallback: String): String {
+            return try {
+                val id = context.resources.getIdentifier(name, "string", WETYPE_PACKAGE)
+                if (id != 0) context.resources.getString(id) else fallback
+            } catch (t: Throwable) {
+                fallback
             }
         }
 
@@ -134,9 +165,35 @@ class EnterSendHook : IXposedHookLoadPackage {
                 null
             }
         }
+
+        /**
+         * 捕获 WxHldService 实例：K / onStartInputView /
+         * onFinishInput 的 thisObject 就是它。顺带把真实版本号
+         * 打一次（这条路径每个输入会话必经，比等 K 靠谱）。
+         */
+        private fun captureService(obj: Any?) {
+            if (obj == null) return
+            if (serviceRef?.get() !== obj) {
+                serviceRef = WeakReference(obj)
+            }
+            if (!versionLogged) {
+                versionLogged = true
+                try {
+                    val ctx = obj as? Context
+                    val pi = ctx?.packageManager
+                        ?.getPackageInfo(WETYPE_PACKAGE, 0)
+                    log("diag version: code=${pi?.longVersionCode} " +
+                        "name=${pi?.versionName} " +
+                        "(extracted APK was $EXTRACTED_VERSION_CODE)")
+                } catch (t: Throwable) {
+                    log("diag version FAILED: " +
+                        "${t.javaClass.name}: ${t.message}")
+                }
+            }
+        }
     }
 
-    /** 宿主 ClassLoader（从 WxHldService 反查），供找类与提交换行用。 */
+    /** 宿主 ClassLoader（从 WxHldService 反查）。 */
     private var hostClassLoader: ClassLoader? = null
 
     private var serviceClass: Class<*>? = null
@@ -203,128 +260,33 @@ class EnterSendHook : IXposedHookLoadPackage {
         serviceClass = svc
         hostClassLoader = hostCl
 
-        runDecisionSearch(hostCl, results)
-        // 决策类未定位：q 改写本版不挂（v1.0.1/1.0.2 已证 m1.q 在运行时不存在）。
-        results += "q=SKIP(decision class unidentified)"
+        installDecisionHook(hostCl, prefs, results)
         installKHook(hostCl, svc, prefs, results)
         installSessionResetHooks(hostCl, svc, results)
         installLongPressHook(hostCl, prefs, results)
         installEnterBindHook(hostCl, prefs, results)
     }
 
-    // ---------------------------------------------------------------- 决策类定向搜寻（v1.0.3，只打日志不挂钩）
-
-    private fun runDecisionSearch(
-        hostCl: ClassLoader,
-        results: MutableList<String>,
-    ) {
-        // utils.l0 全量 dump：运行时 m1（协程挂起类）的 this$0 就指向它，
-        // jadx 构建里决策类 m1 恰有一个内嵌类也叫 l0，名字对位值得先看全。
-        runHook("diag:l0", results) {
-            val l0 = XposedHelpers.findClass(L0_CLASS, hostCl)
-            dumpClassFull("l0", l0)
-            "done" to 1
-        }
-        // 扫 utils 包顶层类：父类是 plugin.hld.h 或接口含 utils.Z 的即决策类候选。
-        runHook("diag:scan", results) {
-            val scanned = scanUtilsForDecisionClass(hostCl)
-            "dexscan" to scanned
-        }
-    }
-
-    /** 一个类的全量形态：方法签名逐行、字段一行、父类链逐层类名。 */
-    private fun dumpClassFull(tag: String, clazz: Class<*>) {
-        log("diag $tag class: ${clazz.name} (super=${clazz.superclass?.name}, " +
-            "interfaces=${clazz.interfaces.joinToString { it.name }})")
-        try {
-            for (m in clazz.declaredMethods) {
-                log("diag $tag method: ${m.name}" +
-                    "(${m.parameterTypes.joinToString { it.name }})" +
-                    "->${m.returnType.name}")
-            }
-        } catch (t: Throwable) {
-            log("diag $tag methods enumerate FAILED: ${t.message}")
-        }
-        try {
-            val fields = clazz.declaredFields.joinToString(" | ") { f ->
-                "${f.name}:${f.type.name}"
-            }.ifEmpty { "<none>" }
-            log("diag $tag fields: $fields")
-        } catch (t: Throwable) {
-            log("diag $tag fields enumerate FAILED: ${t.message}")
-        }
-        var s = clazz.superclass
-        var depth = 1
-        while (s != null && depth < 8) {
-            log("diag $tag superclass[$depth]: ${s.name}")
-            s = s.superclass
-            depth++
-        }
-    }
+    // ---------------------------------------------------------------- 决策类定位 + q 改写
 
     /**
-     * 经宿主 ClassLoader 的 pathList → dexElements → DexFile.entries()
-     * 枚举 utils 包顶层类名（不含内嵌类），逐个（initialize=false）
-     * 加载查父类/接口。单类失败跳过；枚举本身失败抛给 runHook 记账。
-     * 返回成功枚举到的类名数。
+     * 决策类结构判据（v1.0.3 搜寻定案）：父类是 plugin.hld.h、
+     * 实现 utils.Z、且声明 q(Context, int) 返回 Pair 类
+     * （kotlin.Pair 或混淆后的 *.n）。jadx 构建里是 utils.m1，
+     * 设备构建里是 utils.l1，两边都靠这个判据命中，不写死类名。
      */
-    private fun scanUtilsForDecisionClass(hostCl: ClassLoader): Int {
-        val names = LinkedHashSet<String>()
-        val pathList = XposedHelpers.getObjectField(hostCl, "pathList")
-            ?: throw IllegalStateException("pathList is null")
-        val elements = XposedHelpers.getObjectField(pathList, "dexElements")
-            as? Array<*> ?: throw IllegalStateException("dexElements not an array")
-        for (el in elements) {
-            if (el == null) continue
-            val dexFile = try {
-                XposedHelpers.getObjectField(el, "dexFile")
-            } catch (t: Throwable) {
-                null
-            } ?: continue
-            val entries = try {
-                @Suppress("UNCHECKED_CAST")
-                XposedHelpers.callMethod(dexFile, "entries")
-                    as? java.util.Enumeration<String>
-            } catch (t: Throwable) {
-                null
-            } ?: continue
-            while (entries.hasMoreElements()) {
-                val n = entries.nextElement() ?: continue
-                if (n.startsWith(UTILS_PREFIX) && !n.contains('$')) {
-                    names += n
-                }
-            }
+    private fun isDecisionClass(c: Class<*>): Boolean {
+        return try {
+            if (c.superclass?.name != H_CLASS) return false
+            if (!collectInterfaceNames(c).contains(Z_INTERFACE)) return false
+            val m = c.getDeclaredMethod(
+                "q", Context::class.java, Int::class.javaPrimitiveType,
+            )
+            val rt = m.returnType.name
+            rt == "kotlin.Pair" || rt.endsWith(".n")
+        } catch (t: Throwable) {
+            false
         }
-        if (names.isEmpty()) {
-            throw IllegalStateException("0 utils classes enumerated")
-        }
-        log("diag scan: ${names.size} top-level utils classes enumerated")
-        var candidates = 0
-        for (name in names) {
-            val c = try {
-                Class.forName(name, false, hostCl)
-            } catch (t: Throwable) {
-                continue // 加载不动的类跳过，不让单个坏类拖垮整轮扫描
-            }
-            try {
-                val superName = c.superclass?.name
-                val ifaces = collectInterfaceNames(c)
-                if (superName == H_CLASS || ifaces.contains(Z_INTERFACE)) {
-                    candidates++
-                    log("diag decision-class candidate: $name " +
-                        "(super=$superName, interfaces=${ifaces.joinToString()})")
-                    for (m in c.declaredMethods) {
-                        log("diag decision-class candidate method: ${m.name}" +
-                            "(${m.parameterTypes.joinToString { it.name }})" +
-                            "->${m.returnType.name}")
-                    }
-                }
-            } catch (t: Throwable) {
-                // 父类解析失败的类跳过
-            }
-        }
-        log("diag scan: $candidates decision-class candidate(s) found")
-        return names.size
     }
 
     /** 类及其父类链的全部接口名（含接口的父接口一层）。 */
@@ -341,7 +303,183 @@ class EnterSendHook : IXposedHookLoadPackage {
         return out
     }
 
-    // ---------------------------------------------------------------- K 改参 + 真实版本
+    /**
+     * 定位决策类：先试已知构建的两个名字（m1 / l1），都不中再
+     * 经 ClassLoader 的 pathList → dexElements → DexFile.entries()
+     * 枚举 utils 包顶层类逐个验判据。
+     */
+    private fun findDecisionClasses(hostCl: ClassLoader): List<Class<*>> {
+        val found = LinkedHashSet<Class<*>>()
+        for (name in listOf("${UTILS_PREFIX}l1", "${UTILS_PREFIX}m1")) {
+            try {
+                val c = Class.forName(name, false, hostCl)
+                if (isDecisionClass(c)) {
+                    found += c
+                    log("diag decision class identified (known name): $name")
+                }
+            } catch (t: Throwable) {
+                // 这个构建里没有这个名字，继续
+            }
+        }
+        if (found.isNotEmpty()) return found.toList()
+        val names = LinkedHashSet<String>()
+        try {
+            val pathList = XposedHelpers.getObjectField(hostCl, "pathList")
+                ?: throw IllegalStateException("pathList is null")
+            val elements = XposedHelpers.getObjectField(pathList, "dexElements")
+                as? Array<*> ?: throw IllegalStateException("dexElements not an array")
+            for (el in elements) {
+                if (el == null) continue
+                val dexFile = try {
+                    XposedHelpers.getObjectField(el, "dexFile")
+                } catch (t: Throwable) {
+                    null
+                } ?: continue
+                val entries = try {
+                    @Suppress("UNCHECKED_CAST")
+                    XposedHelpers.callMethod(dexFile, "entries")
+                        as? java.util.Enumeration<String>
+                } catch (t: Throwable) {
+                    null
+                } ?: continue
+                while (entries.hasMoreElements()) {
+                    val n = entries.nextElement() ?: continue
+                    if (n.startsWith(UTILS_PREFIX) && !n.contains('$')) {
+                        names += n
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            log("diag decision scan FAILED: ${t.javaClass.name}: ${t.message}")
+            return emptyList()
+        }
+        log("diag decision scan: ${names.size} top-level utils classes enumerated")
+        for (name in names) {
+            val c = try {
+                Class.forName(name, false, hostCl)
+            } catch (t: Throwable) {
+                continue
+            }
+            if (isDecisionClass(c)) {
+                found += c
+                log("diag decision class identified (scan): $name")
+            }
+        }
+        return found.toList()
+    }
+
+    private fun installDecisionHook(
+        hostCl: ClassLoader,
+        prefs: XSharedPreferences,
+        results: MutableList<String>,
+    ) {
+        val qHook = object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                try {
+                    rewriteEnterKey(param, prefs)
+                } catch (t: Throwable) {
+                    log("q rewrite FAILED: ${t.javaClass.name}: ${t.message}")
+                }
+            }
+        }
+        runHook("q", results) {
+            val classes = findDecisionClasses(hostCl)
+            if (classes.isEmpty()) {
+                return@runHook "decision class not found" to 0
+            }
+            var hooked = 0
+            var where = ""
+            for (c in classes) {
+                try {
+                    XposedHelpers.findAndHookMethod(
+                        c, "q",
+                        Context::class.java, Int::class.javaPrimitiveType, qHook,
+                    )
+                    hooked++
+                    where = c.name
+                } catch (t: Throwable) {
+                    log("q hook on ${c.name} FAILED: " +
+                        "${t.javaClass.name}: ${t.message}")
+                }
+            }
+            "exact on $where" to hooked
+        }
+    }
+
+    /**
+     * q() 返回值改写：换行态 → 发送态。
+     * 返回结构 Pair<Triple<文案1, 文案2, 默认图标>, actionMode>。
+     * 读写全走反射且不依赖混淆访问器名：Pair 的两个字段按
+     * 类型认（Integer 的是 mode、另一个是 Triple），Triple 的
+     * 三个字段按类型认（Boolean 的是图标旗、两个 String 按
+     * 声明序是文案 1/2）；重建走各自的声明构造器。
+     */
+    private fun rewriteEnterKey(
+        param: XC_MethodHook.MethodHookParam,
+        prefs: XSharedPreferences,
+    ) {
+        val result = param.result ?: return
+        val context = param.args.getOrNull(0) as? Context ?: return
+        if (!enabled(prefs)) return
+
+        val pairFields = result.javaClass.declaredFields
+            .filter { !Modifier.isStatic(it.modifiers) }
+        if (pairFields.size < 2) return
+        val modeField = pairFields.firstOrNull {
+            it.type == Integer::class.java ||
+                it.type == Int::class.javaPrimitiveType
+        } ?: return
+        val tripleField = pairFields.firstOrNull { it !== modeField } ?: return
+        modeField.isAccessible = true
+        tripleField.isAccessible = true
+        val mode = (modeField.get(result) as? Number)?.toInt() ?: return
+        if (mode != MODE_NEWLINE) return
+        val triple = tripleField.get(result) ?: return
+
+        val tripleFields = triple.javaClass.declaredFields
+            .filter { !Modifier.isStatic(it.modifiers) }
+        val stringFields = tripleFields.filter { it.type == String::class.java }
+        val iconField = tripleFields.firstOrNull {
+            it.type == Boolean::class.java ||
+                it.type == Boolean::class.javaPrimitiveType
+        } ?: return
+        if (stringFields.size < 2) return
+        stringFields.forEach { it.isAccessible = true }
+        iconField.isAccessible = true
+        val text1 = stringFields[0].get(triple) as? String ?: return
+        val text2 = stringFields[1].get(triple) as? String ?: return
+        val useDefaultIcon = iconField.get(triple)
+
+        // 只改真正的换行态：「完成」「确定」等同样 mode==2 的状态
+        // 文案不是换行串，放过（宿主 B1 的确认态文案是「确认」）。
+        val newlineStr = hostString(context, "newline", "换行")
+        if (text1 != newlineStr || text2 != newlineStr) return
+
+        // 动作模式照宿主自带发送分支的取法：私有 r()（1 或 3）。
+        val actionMode = (XposedHelpers.callMethod(param.thisObject, "r")
+            as? Number)?.toInt() ?: return
+        if (actionMode == MODE_NEWLINE) return
+
+        val sendStr = hostString(context, "key_action_send", "发送")
+        val tripleCtor = triple.javaClass.declaredConstructors
+            .firstOrNull { it.parameterTypes.size == 3 } ?: return
+        tripleCtor.isAccessible = true
+        val newTriple = tripleCtor.newInstance(sendStr, sendStr, useDefaultIcon)
+        val pairCtor = result.javaClass.declaredConstructors
+            .firstOrNull { it.parameterTypes.size == 2 } ?: return
+        pairCtor.isAccessible = true
+        param.result = pairCtor.newInstance(newTriple, actionMode)
+        sessionRewritten = true
+        val now = System.currentTimeMillis()
+        if (now - lastRewriteLogAt > 3000) {
+            lastRewriteLogAt = now
+            log("enter key: newline -> send " +
+                "(decision=${param.thisObject.javaClass.name}, " +
+                "mode $MODE_NEWLINE -> $actionMode)")
+        }
+    }
+
+    // ---------------------------------------------------------------- K 改参 + 服务捕获
 
     private fun installKHook(
         hostCl: ClassLoader,
@@ -351,29 +489,14 @@ class EnterSendHook : IXposedHookLoadPackage {
     ) {
         val kHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                // 真实版本号：thisObject 是 WxHldService 本身（Service 即
-                // Context），v1.0.2 的 ActivityThread 路径拿不到，这里补上。
-                if (!versionLogged) {
-                    versionLogged = true
-                    try {
-                        val ctx = param.thisObject as? Context
-                        val pi = ctx?.packageManager
-                            ?.getPackageInfo(WETYPE_PACKAGE, 0)
-                        log("diag version: code=${pi?.longVersionCode} " +
-                            "name=${pi?.versionName} " +
-                            "(extracted APK was $EXTRACTED_VERSION_CODE)")
-                    } catch (t: Throwable) {
-                        log("diag version FAILED: " +
-                            "${t.javaClass.name}: ${t.message}")
-                    }
-                }
+                captureService(param.thisObject)
                 try {
                     if (param.args.size != 2) return
                     val original = (param.args[0] as? Number)?.toInt() ?: return
                     log("K actionType=$original forceRealEdit=${param.args[1]}")
                     // AI 输入框卡点：声明 NONE/UNSPECIFIED 的编辑器 t() 给 1，
                     // K 原样 performEditorAction 会空转。仅本会话决策改写命中过
-                    // 才改参（决策类未定位前标记无从置位，本逻辑无害保留）。
+                    // 才改参，避免影响宿主自己的正常派发。
                     if (sessionRewritten && (original == 0 || original == 1) &&
                         enabled(prefs)
                     ) {
@@ -404,7 +527,7 @@ class EnterSendHook : IXposedHookLoadPackage {
         }
     }
 
-    // ---------------------------------------------------------------- 会话复位
+    // ---------------------------------------------------------------- 会话复位 + 服务捕获
 
     private fun installSessionResetHooks(
         hostCl: ClassLoader,
@@ -413,6 +536,7 @@ class EnterSendHook : IXposedHookLoadPackage {
     ) {
         val resetHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
+                captureService(param.thisObject)
                 if (sessionRewritten) {
                     sessionRewritten = false
                     log("session rewritten flag reset at ${param.method.name}")
@@ -448,7 +572,7 @@ class EnterSendHook : IXposedHookLoadPackage {
         }
     }
 
-    // ---------------------------------------------------------------- 长按换行（真修）
+    // ---------------------------------------------------------------- 长按换行
 
     private fun installLongPressHook(
         hostCl: ClassLoader,
@@ -503,45 +627,114 @@ class EnterSendHook : IXposedHookLoadPackage {
     }
 
     /**
-     * 经宿主自己的提交接口提交一个换行：
-     * 首选 wa.e.j("\n", CommitTextExtraParams(true, null))
-     * （WxHldService 实现 wa.e 接口，实例经其 companion 的 e() 取；
-     * 与宿主内部提交普通文本的调用方式一致）。
-     * 兜底：service.getCurrentInputConnection().commitText("\n", 1)。
+     * 提交一个换行。v1.0.4 改走捕获到的 WxHldService 实例，
+     * 不再找静态 INSTANCE/Companion（运行时不存在，v1.0.3
+     * 就死在这里，且旧兜底写在取 wa.e 之后根本没轮到）：
+     * 首选宿主自己的提交接口——服务类实现的 wa.e 接口方法
+     * j(CharSequence, wa.a)，按方法形状反射定位；wa.a 用其
+     * Kotlin 默认参数的合成构造器 (boolean, X, int, marker)
+     * + mask=2 构造（等价于宿主源码里 from 取默认值的写法，
+     * 避开 from 的非空检查）。兜底走公开 API
+     * service.getCurrentInputConnection().commitText("\n", 1)。
      */
     private fun commitNewLine(): Boolean {
-        val service = serviceClass ?: return false
-        val e = try {
-            val companion = try {
-                XposedHelpers.getStaticObjectField(service, "INSTANCE")
-            } catch (t: Throwable) {
-                XposedHelpers.getStaticObjectField(service, "Companion")
+        val service = serviceRef?.get()
+        if (service == null) {
+            if (!noServiceLogged) {
+                noServiceLogged = true
+                log("commitNewLine: no WxHldService instance captured yet")
             }
-            XposedHelpers.callMethod(companion, "e")
-        } catch (t: Throwable) {
-            log("commitNewLine: get wa.e FAILED: ${t.javaClass.name}: ${t.message}")
-            null
-        } ?: return false
-        try {
-            val cl = e.javaClass.classLoader ?: hostClassLoader ?: return false
-            val paramsClass = XposedHelpers.findClass(COMMIT_PARAMS_CLASS, cl)
-            val params = XposedHelpers.newInstance(
-                paramsClass, *arrayOf<Any?>(true, null),
-            )
-            XposedHelpers.callMethod(e, "j", "\n", params)
-            return true
-        } catch (t: Throwable) {
-            log("commitNewLine via wa.e.j FAILED: ${t.javaClass.name}: ${t.message}")
+            return false
         }
+        // 首选：宿主提交接口 j(CharSequence, wa.a)
+        try {
+            val candidates = findCommitMethods(service.javaClass)
+            for (jm in candidates) {
+                val params = buildCommitParams(jm.parameterTypes[1])
+                if (params == null) continue
+                jm.isAccessible = true
+                jm.invoke(service, "\n", params)
+                return true
+            }
+            if (candidates.isEmpty()) {
+                log("commitNewLine: no j(CharSequence, *) method on service")
+            }
+        } catch (t: Throwable) {
+            log("commitNewLine via host j FAILED: " +
+                "${t.javaClass.name}: ${t.message}")
+        }
+        // 兜底：公开 InputConnection
         return try {
-            val ic = XposedHelpers.callMethod(e, "getCurrentInputConnection")
+            val ic = XposedHelpers.callMethod(service, "getCurrentInputConnection")
                 ?: return false
-            (XposedHelpers.callMethod(ic, "commitText", "\n", 1) as? Boolean) ?: false
+            (XposedHelpers.callMethod(ic, "commitText", "\n", 1) as? Boolean)
+                ?: false
         } catch (t: Throwable) {
             log("commitNewLine via InputConnection FAILED: " +
                 "${t.javaClass.name}: ${t.message}")
             false
         }
+    }
+
+    /** 在服务类及其父类、接口上找全部 j(CharSequence, X) 形状的方法。 */
+    private fun findCommitMethods(cls: Class<*>): List<Method> {
+        val out = mutableListOf<Method>()
+        var c: Class<*>? = cls
+        while (c != null) {
+            for (m in c.declaredMethods) {
+                if (isCommitShape(m)) out += m
+            }
+            for (i in c.interfaces) {
+                for (m in i.declaredMethods) {
+                    if (isCommitShape(m)) out += m
+                }
+                for (j in i.interfaces) {
+                    for (m in j.declaredMethods) {
+                        if (isCommitShape(m)) out += m
+                    }
+                }
+            }
+            c = c.superclass
+        }
+        return out
+    }
+
+    private fun isCommitShape(m: Method): Boolean {
+        return m.name == "j" && m.parameterTypes.size == 2 &&
+            m.parameterTypes[0] == CharSequence::class.java
+    }
+
+    /**
+     * 构造 wa.a（CommitTextExtraParams）：先试 Kotlin 默认参数
+     * 合成构造器 (boolean, X, int, DefaultConstructorMarker)，
+     * mask=2 表示第二个参数取默认值；再试普通 (boolean, X)
+     * 构造器（X 是枚举就给第一个常量，否则给 null——宿主对
+     * from 有非空检查，给 null 会抛，调用方会落到兜底）。
+     */
+    private fun buildCommitParams(paramClass: Class<*>): Any? {
+        for (ctor in paramClass.declaredConstructors) {
+            val pt = ctor.parameterTypes
+            if (pt.size == 4 &&
+                pt[0] == Boolean::class.javaPrimitiveType &&
+                pt[2] == Int::class.javaPrimitiveType
+            ) {
+                ctor.isAccessible = true
+                return ctor.newInstance(true, null, 2, null)
+            }
+        }
+        for (ctor in paramClass.declaredConstructors) {
+            val pt = ctor.parameterTypes
+            if (pt.size == 2 && pt[0] == Boolean::class.javaPrimitiveType) {
+                val second: Any? = if (pt[1].isEnum) {
+                    pt[1].enumConstants?.firstOrNull()
+                } else {
+                    null
+                }
+                ctor.isAccessible = true
+                return ctor.newInstance(true, second)
+            }
+        }
+        return null
     }
 
     // ---------------------------------------------------------------- enter 键下发（补 longClickable 门控）
