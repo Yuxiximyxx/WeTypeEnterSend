@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/WeTypeEnterSend-1.0.0-release.apk
+          cp "$SRC" dist/WeTypeEnterSend-1.0.1-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/WeTypeEnterSend-1.0.0-release.apk
+          "$SDK/apksigner" verify --print-certs dist/WeTypeEnterSend-1.0.1-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,10 +68,19 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: WeTypeEnterSend 1.0.0 — 微信输入法回车发送，全局生效
+          tag_name: v1.0.1
+          name: WeTypeEnterSend 1.0.1 — 微信输入法回车发送，全局生效
           body: |
-            ## 微信输入法回车发送（全局）1.0.0
+            ## 微信输入法回车发送（全局）1.0.1
+
+            1.0.1 修三件事（1.0.0 因 hook 安装失败实际未生效）：
+            - hook 安装健壮化：单个 hook 失败不再拖垮全部，
+              并增加兜底挂法；
+            - AI 类输入框（Muse 等）里回车也能发送了：
+              这类编辑器声明的动作是空动作，短按回车原本
+              空转，本版在这种情况下改走标准发送动作；
+            - 长按回车换行真正落地：长按回车键直接输入
+              一个换行（1.0.0 时长按没有任何反应）。
 
             让微信输入法在所有应用里短按回车直接发送、
             长按回车换行。
