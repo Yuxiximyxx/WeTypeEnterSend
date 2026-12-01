@@ -88,6 +88,26 @@ import java.lang.reflect.Modifier
  * 模式、会话标记、K 改参等后续逻辑一字未动；v1.0.5 的
  * q diag 行保留，这次应能打出真实 mode 与文案值。
  *
+ * v1.0.7（v1.0.6 真机 + 4.0.2 真源码双印证定案）：键面已
+ * 能变「发送」，点下去还是换行。日志侧：改写 12+ 次
+ * exit=rewritten、K 在整个测试窗口零触发。源码侧（官方
+ * 60201 包反编译）：点按经 key/d.u() → wa.e.c() 进
+ * WxHldService.c()（宿主自带日志名 handleActionKey）——
+ * 它不读 q 的返回值，而是拿当前 EditorInfo（字段
+ * mAttribute）用 F.j（IME_FLAG_NO_ENTER_ACTION）/
+ * F.g（宿主发送门控）/F.d（imeOptions & 0xFF）重算：
+ * zJ && !zG 时直接走 d() 提交 "\n"，这正是 q 改写命中
+ * 的同一批编辑器（s() 里 mode=2+换行文案只产生于
+ * zJ && !zG）；K 只在 zJ && zG 或 iD∈2..7 时被 c()
+ * 调用，所以改键面、改 K 参数都到不了点按。本版在
+ * c() 入口按宿主判定镜像拦截（zJ && !zG && iD∈{0,1}，
+ * 排除 model.t 自定义短语模式、customemoji.b 自定义
+ * 表情模式与 F.m 例外名单）：命中时跳过原方法、按宿主
+ * 自家发送分支的同款参数调 K(4, false)（iD∈{0,1} 时
+ * 宿主 z 恒为 false）；任一反射环节失败一律放行原
+ * 方法（fail-open = 宿主原行为）。q 改写（键面）与
+ * 长按、K 改参均保留不动。
+ *
  * 其余保留：K 改参（会话标记为真且 actionType 属于 {0, 1}
  * 时改 4）、会话标记与 onStartInputView/onFinishInput
  * 复位、总开关 XSharedPreferences（entersend / enabled，
@@ -112,6 +132,10 @@ class EnterSendHook : IXposedHookLoadPackage {
         private const val UTILS_PREFIX = "com.tencent.wetype.plugin.hld.utils."
         private const val H_CLASS = "com.tencent.wetype.plugin.hld.h"
         private const val Z_INTERFACE = "com.tencent.wetype.plugin.hld.utils.Z"
+        private const val F_CLASS = "com.tencent.wetype.plugin.hld.F"
+        private const val MODEL_T_CLASS = "com.tencent.wetype.plugin.hld.model.t"
+        private const val CUSTOMEMOJI_B_CLASS =
+            "com.tencent.wetype.plugin.hld.sticker.customemoji.b"
 
         /** 本会话决策改写是否命中过（K 改参的唯一依据）。 */
         @Volatile
@@ -151,6 +175,10 @@ class EnterSendHook : IXposedHookLoadPackage {
         /** q 入口诊断日志节流（同一进程最多 3 秒一行）。 */
         @Volatile
         private var lastQDiagLogAt = 0L
+
+        /** c() 点按拦截侧错误只打一次。 */
+        @Volatile
+        private var cErrorLogged = false
 
         private fun log(message: String) {
             try {
@@ -297,6 +325,7 @@ class EnterSendHook : IXposedHookLoadPackage {
 
         installDecisionHook(hostCl, prefs, results)
         installKHook(hostCl, svc, prefs, results)
+        installActionKeyHook(hostCl, svc, prefs, results)
         installSessionResetHooks(hostCl, svc, results)
         installLongPressHook(hostCl, prefs, results)
         installEnterBindHook(hostCl, prefs, results)
@@ -685,6 +714,117 @@ class EnterSendHook : IXposedHookLoadPackage {
                 "allMethods" to hooked.size
             }
         }
+    }
+
+    // ---------------------------------------------------------------- 点按分发拦截（v1.0.7）
+
+    /**
+     * 回车键点按的真正分发在 WxHldService.c()（宿主自带日志名
+     * handleActionKey，4.0.2 真源码定案）：它不读 q 的返回值，
+     * 而是拿当前 EditorInfo 用 F.j/F.g/F.d 重算——多行编辑器
+     * （IME_FLAG_NO_ENTER_ACTION）且宿主发送门控不过时直接走
+     * d() 提交 "\n"，这正是 q 改写命中的同一批编辑器（s() 里
+     * mode=2+换行文案只产生于 zJ && !zG）；K 只在 zJ && zG 或
+     * 编辑器自带 action（2..7）时才被 c() 调用，所以改键面、
+     * 改 K 参数都到不了点按。这里在 c() 入口按宿主自己的判定
+     * 镜像拦截：命中时跳过原方法、按宿主自家发送分支的同款
+     * 参数调 K(4, false)（iD∈{0,1} 时宿主 z 恒为 false）。
+     * 任一反射环节失败一律放行原方法（fail-open = 宿主原行为）。
+     */
+    private fun installActionKeyHook(
+        hostCl: ClassLoader,
+        svc: Class<*>?,
+        prefs: XSharedPreferences,
+        results: MutableList<String>,
+    ) {
+        val cHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                try {
+                    if (!enabled(prefs)) return
+                    val service = param.thisObject ?: return
+                    val ei = XposedHelpers.getObjectField(service, "mAttribute")
+                        as? EditorInfo ?: return
+                    val fClass = XposedHelpers.findClass(F_CLASS, hostCl)
+                    val noEnterAction = XposedHelpers.callStaticMethod(
+                        fClass, "j", ei) as? Boolean ?: return
+                    if (!noEnterAction) return
+                    val hostSend = XposedHelpers.callStaticMethod(
+                        fClass, "g", ei) as? Boolean ?: return
+                    if (hostSend) return
+                    val action = (XposedHelpers.callStaticMethod(
+                        fClass, "d", ei) as? Number)?.toInt() ?: return
+                    if (action != 0 && action != 1) return
+                    // 宿主在这条分支里对 F.m 例外名单（百度翻译）是
+                    // 直接 return、什么都不做，镜像之。
+                    val pkg = ei.packageName?.toString()
+                    if (pkg != null) {
+                        val excluded = XposedHelpers.callStaticMethod(
+                            fClass, "m", pkg) as? Boolean ?: return
+                        if (excluded) return
+                    }
+                    // 自定义短语 / 自定义表情模式下动作键是「完成 /
+                    // 保存」，不是回车，宿主在换行分支之前就已
+                    // return，排除。
+                    if (hostSpecialMode(hostCl)) return
+                    // 命中：跳过原 c()，走宿主自己的发送执行。
+                    param.setResult(null)
+                    log("action key c(): newline -> send " +
+                        "(pkg=$pkg, imeAction=$action)")
+                    XposedHelpers.callMethod(service, "K", IME_ACTION_SEND, false)
+                } catch (t: Throwable) {
+                    if (!cErrorLogged) {
+                        cErrorLogged = true
+                        log("c hook FAILED (muted after this): " +
+                            "${t.javaClass.name}: ${t.message}")
+                    }
+                }
+            }
+        }
+        runHook("c:actionKey", results) {
+            val service = svc ?: XposedHelpers.findClass(SERVICE_CLASS, hostCl)
+            try {
+                XposedHelpers.findAndHookMethod(service, "c", cHook)
+                "exact" to 1
+            } catch (t: Throwable) {
+                log("c exact FAILED (${t.javaClass.simpleName}: ${t.message}); " +
+                    "fall back to hookAllMethods")
+                val hooked = XposedBridge.hookAllMethods(service, "c", cHook)
+                "allMethods" to hooked.size
+            }
+        }
+    }
+
+    /**
+     * 宿主特殊模式判定（自定义短语 model.t#o、自定义表情
+     * customemoji.b#y）：任一为真时动作键不是回车。单个模式
+     * 解析失败按「不在该模式」处理——外层还有 zJ / !zG /
+     * iD∈{0,1} 三道门，且拦截本体失败时外层 try/catch 会
+     * fail-open 放行原方法。
+     */
+    private fun hostSpecialMode(hostCl: ClassLoader): Boolean {
+        try {
+            val tClass = XposedHelpers.findClass(MODEL_T_CLASS, hostCl)
+            val tInst = XposedHelpers.getStaticObjectField(tClass, "a")
+            if (tInst != null &&
+                (XposedHelpers.callMethod(tInst, "o") as? Boolean) == true
+            ) {
+                return true
+            }
+        } catch (t: Throwable) {
+            // 解析不到就当不在该模式
+        }
+        try {
+            val bClass = XposedHelpers.findClass(CUSTOMEMOJI_B_CLASS, hostCl)
+            val bInst = XposedHelpers.getStaticObjectField(bClass, "a")
+            if (bInst != null &&
+                (XposedHelpers.callMethod(bInst, "y") as? Boolean) == true
+            ) {
+                return true
+            }
+        } catch (t: Throwable) {
+            // 同上
+        }
+        return false
     }
 
     // ---------------------------------------------------------------- 会话复位 + 服务捕获
