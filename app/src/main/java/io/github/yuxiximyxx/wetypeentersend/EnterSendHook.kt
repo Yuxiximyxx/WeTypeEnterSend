@@ -13,7 +13,7 @@ import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
 /**
- * 微信输入法「回车发送 · 全局版」（v1.0.4）。
+ * 微信输入法「回车发送 · 全局版」（v1.0.5）。
  *
  * 前史（真机日志定案）：
  * - v1.0.0：install 里 findAndHookMethod(m1, "q") exact 解析
@@ -56,6 +56,23 @@ import java.lang.reflect.Modifier
  *    每个会话必经，不再指望 K 先触发）；只记录不设门控——
  *    决策类靠结构定位，形状对不上自然挂不上，比写死
  *    versionCode 更稳。
+ *
+ * v1.0.5（法医版；v1.0.4 真机定案：设备宿主实为
+ * 4.0.2/60201，静态 jadx 是 4.0.1/59201）：
+ * - 长按：v1.0.4 的宿主 j 反射调用无异常、日志打了
+ *   committed，文本却没落地——invoke 返回值当时被丢弃、
+ *   命中的方法签名也没打，无从分辨是调错重载还是宿主
+ *   内部吞了；而纯 InputConnection.commitText 这条路四版
+ *   从未真正跑到过。本版提交换序：先走 IC 并记下布尔
+ *   返回值，true 即成功；false/异常再走 j，且 j 调用前
+ *   先打命中方法的完整签名、调用后如实打返回值/异常。
+ * - 短按：q hook 装对了（l1、与 d2 同一 ClassLoader），
+ *   改写却零发生，且旧代码只在成功/异常时打日志——
+ *   mode≠2、文案不符、结构认不出全是静默 return，分不清
+ *   卡点。本版 q 入口无条件诊断（节流 3 秒一行）：result
+ *   类名、mode 原值（读不到写明哪一步失败）、Triple 两
+ *   文案实值、宿主换行串实值、比对结论与出口原因一行
+ *   打全；改写逻辑本身一字未动。
  *
  * 其余保留：K 改参（会话标记为真且 actionType 属于 {0, 1}
  * 时改 4）、会话标记与 onStartInputView/onFinishInput
@@ -116,6 +133,10 @@ class EnterSendHook : IXposedHookLoadPackage {
         /** q 改写日志节流（同一进程最多 3 秒一行）。 */
         @Volatile
         private var lastRewriteLogAt = 0L
+
+        /** q 入口诊断日志节流（同一进程最多 3 秒一行）。 */
+        @Volatile
+        private var lastQDiagLogAt = 0L
 
         private fun log(message: String) {
             try {
@@ -407,7 +428,8 @@ class EnterSendHook : IXposedHookLoadPackage {
     }
 
     /**
-     * q() 返回值改写：换行态 → 发送态。
+     * q() 返回值改写：换行态 → 发送态。改写逻辑与 v1.0.4
+     * 一字未动，v1.0.5 只在每个出口前并入一行入口诊断。
      * 返回结构 Pair<Triple<文案1, 文案2, 默认图标>, actionMode>。
      * 读写全走反射且不依赖混淆访问器名：Pair 的两个字段按
      * 类型认（Integer 的是 mode、另一个是 Triple），Triple 的
@@ -418,23 +440,86 @@ class EnterSendHook : IXposedHookLoadPackage {
         param: XC_MethodHook.MethodHookParam,
         prefs: XSharedPreferences,
     ) {
-        val result = param.result ?: return
-        val context = param.args.getOrNull(0) as? Context ?: return
-        if (!enabled(prefs)) return
+        // v1.0.5 入口诊断：先把现场攒齐（result 运行时类名、
+        // mode 原值——读不到就写明卡在哪一步、Triple 两个
+        // String 字段实值、宿主「换行」资源串实值、两者比对
+        // 结论），每个 return 前把出口原因并进同一行打出，
+        // 节流为同进程最多 3 秒一行。出口原因：rewritten /
+        // label-mismatch / mode-not-2 / structure-unknown /
+        // disabled（总开关关时）。
+        var diagResult = "<unread: result null>"
+        var diagMode = "<unread: no result>"
+        var diagLabels = "<unread>"
+        var diagNewline = "<unread>"
+        var diagMatch = "n/a"
+        fun diag(exit: String) {
+            val now = System.currentTimeMillis()
+            if (now - lastQDiagLogAt > 3000) {
+                lastQDiagLogAt = now
+                log("q diag called: result=$diagResult mode=$diagMode " +
+                    "labels=$diagLabels newline=$diagNewline " +
+                    "match=$diagMatch exit=$exit")
+            }
+        }
+
+        val result = param.result
+        if (result == null) {
+            diag("structure-unknown")
+            return
+        }
+        diagResult = result.javaClass.name
+        val context = param.args.getOrNull(0) as? Context
+        if (context == null) {
+            diagMode = "<unread: no Context arg>"
+            diag("structure-unknown")
+            return
+        }
+        if (!enabled(prefs)) {
+            diag("disabled")
+            return
+        }
 
         val pairFields = result.javaClass.declaredFields
             .filter { !Modifier.isStatic(it.modifiers) }
-        if (pairFields.size < 2) return
+        if (pairFields.size < 2) {
+            diagMode = "<unread: pair has ${pairFields.size} instance fields>"
+            diag("structure-unknown")
+            return
+        }
         val modeField = pairFields.firstOrNull {
             it.type == Integer::class.java ||
                 it.type == Int::class.javaPrimitiveType
-        } ?: return
-        val tripleField = pairFields.firstOrNull { it !== modeField } ?: return
+        }
+        if (modeField == null) {
+            diagMode = "<unread: no Integer field in pair>"
+            diag("structure-unknown")
+            return
+        }
+        val tripleField = pairFields.firstOrNull { it !== modeField }
+        if (tripleField == null) {
+            diagMode = "<unread: no non-mode field in pair>"
+            diag("structure-unknown")
+            return
+        }
         modeField.isAccessible = true
         tripleField.isAccessible = true
-        val mode = (modeField.get(result) as? Number)?.toInt() ?: return
-        if (mode != MODE_NEWLINE) return
-        val triple = tripleField.get(result) ?: return
+        val mode = (modeField.get(result) as? Number)?.toInt()
+        if (mode == null) {
+            diagMode = "<unread: mode field is not a Number>"
+            diag("structure-unknown")
+            return
+        }
+        diagMode = mode.toString()
+        if (mode != MODE_NEWLINE) {
+            diag("mode-not-2")
+            return
+        }
+        val triple = tripleField.get(result)
+        if (triple == null) {
+            diagLabels = "<unread: triple is null>"
+            diag("structure-unknown")
+            return
+        }
 
         val tripleFields = triple.javaClass.declaredFields
             .filter { !Modifier.isStatic(it.modifiers) }
@@ -442,34 +527,76 @@ class EnterSendHook : IXposedHookLoadPackage {
         val iconField = tripleFields.firstOrNull {
             it.type == Boolean::class.java ||
                 it.type == Boolean::class.javaPrimitiveType
-        } ?: return
-        if (stringFields.size < 2) return
+        }
+        if (iconField == null) {
+            diagLabels = "<unread: no Boolean field in triple>"
+            diag("structure-unknown")
+            return
+        }
+        if (stringFields.size < 2) {
+            diagLabels = "<unread: triple has ${stringFields.size} String fields>"
+            diag("structure-unknown")
+            return
+        }
         stringFields.forEach { it.isAccessible = true }
         iconField.isAccessible = true
-        val text1 = stringFields[0].get(triple) as? String ?: return
-        val text2 = stringFields[1].get(triple) as? String ?: return
+        val text1 = stringFields[0].get(triple) as? String
+        val text2 = stringFields[1].get(triple) as? String
+        if (text1 == null || text2 == null) {
+            diagLabels = "<unread: a label field is not a String>"
+            diag("structure-unknown")
+            return
+        }
+        diagLabels = "[$text1 | $text2]"
         val useDefaultIcon = iconField.get(triple)
 
         // 只改真正的换行态：「完成」「确定」等同样 mode==2 的状态
         // 文案不是换行串，放过（宿主 B1 的确认态文案是「确认」）。
         val newlineStr = hostString(context, "newline", "换行")
-        if (text1 != newlineStr || text2 != newlineStr) return
+        diagNewline = newlineStr
+        diagMatch = if (text1 == newlineStr && text2 == newlineStr) {
+            "match"
+        } else {
+            "mismatch"
+        }
+        if (diagMatch != "match") {
+            diag("label-mismatch")
+            return
+        }
 
         // 动作模式照宿主自带发送分支的取法：私有 r()（1 或 3）。
         val actionMode = (XposedHelpers.callMethod(param.thisObject, "r")
-            as? Number)?.toInt() ?: return
-        if (actionMode == MODE_NEWLINE) return
+            as? Number)?.toInt()
+        if (actionMode == null) {
+            diagMode = "$mode (r() did not return a Number)"
+            diag("structure-unknown")
+            return
+        }
+        if (actionMode == MODE_NEWLINE) {
+            diagMode = "$mode (r() returned $MODE_NEWLINE)"
+            diag("structure-unknown")
+            return
+        }
 
         val sendStr = hostString(context, "key_action_send", "发送")
         val tripleCtor = triple.javaClass.declaredConstructors
-            .firstOrNull { it.parameterTypes.size == 3 } ?: return
+            .firstOrNull { it.parameterTypes.size == 3 }
+        if (tripleCtor == null) {
+            diag("structure-unknown")
+            return
+        }
         tripleCtor.isAccessible = true
         val newTriple = tripleCtor.newInstance(sendStr, sendStr, useDefaultIcon)
         val pairCtor = result.javaClass.declaredConstructors
-            .firstOrNull { it.parameterTypes.size == 2 } ?: return
+            .firstOrNull { it.parameterTypes.size == 2 }
+        if (pairCtor == null) {
+            diag("structure-unknown")
+            return
+        }
         pairCtor.isAccessible = true
         param.result = pairCtor.newInstance(newTriple, actionMode)
         sessionRewritten = true
+        diag("rewritten")
         val now = System.currentTimeMillis()
         if (now - lastRewriteLogAt > 3000) {
             lastRewriteLogAt = now
@@ -627,15 +754,24 @@ class EnterSendHook : IXposedHookLoadPackage {
     }
 
     /**
-     * 提交一个换行。v1.0.4 改走捕获到的 WxHldService 实例，
+     * 提交一个换行。提交对象是捕获到的 WxHldService 实例
+     * （K / onStartInputView / onFinishInput 回调里捕获），
      * 不再找静态 INSTANCE/Companion（运行时不存在，v1.0.3
-     * 就死在这里，且旧兜底写在取 wa.e 之后根本没轮到）：
-     * 首选宿主自己的提交接口——服务类实现的 wa.e 接口方法
-     * j(CharSequence, wa.a)，按方法形状反射定位；wa.a 用其
-     * Kotlin 默认参数的合成构造器 (boolean, X, int, marker)
-     * + mask=2 构造（等价于宿主源码里 from 取默认值的写法，
-     * 避开 from 的非空检查）。兜底走公开 API
-     * service.getCurrentInputConnection().commitText("\n", 1)。
+     * 就死在这里）。
+     *
+     * v1.0.5 换序 + 全程留痕：v1.0.4 首选的宿主 j 接口反射
+     * 调用无异常、日志打了 committed，文本却没落地——invoke
+     * 返回值当时被丢弃、命中的方法签名也没打，无从分辨是
+     * 调错了重载还是宿主内部吞了；而纯 InputConnection
+     * .commitText 这条路四版从未真正跑到过（v1.0.3 结构
+     * 不可达、v1.0.4 只在 j 抛异常时才兜底、j 没抛）。本版
+     * 先走 service.getCurrentInputConnection().commitText
+     * ("\n", 1)，打日志记其布尔返回值，true 即成功返回；
+     * false/异常再走宿主 j 路径，且 j 路径先把命中方法的
+     * 完整签名（declaringClass 名 + 两参数类型名）打一行
+     * 再 invoke，invoke 后按返回值与异常情况如实打结果行。
+     * wa.a 仍用其 Kotlin 默认参数合成构造器
+     * (boolean, X, int, marker) + mask=2 构造。
      */
     private fun commitNewLine(): Boolean {
         val service = serviceRef?.get()
@@ -646,32 +782,53 @@ class EnterSendHook : IXposedHookLoadPackage {
             }
             return false
         }
-        // 首选：宿主提交接口 j(CharSequence, wa.a)
+        // 首选：公开 InputConnection（四版里从未真正跑到过这条路）
         try {
-            val candidates = findCommitMethods(service.javaClass)
-            for (jm in candidates) {
-                val params = buildCommitParams(jm.parameterTypes[1])
-                if (params == null) continue
-                jm.isAccessible = true
-                jm.invoke(service, "\n", params)
-                return true
-            }
-            if (candidates.isEmpty()) {
-                log("commitNewLine: no j(CharSequence, *) method on service")
-            }
-        } catch (t: Throwable) {
-            log("commitNewLine via host j FAILED: " +
-                "${t.javaClass.name}: ${t.message}")
-        }
-        // 兜底：公开 InputConnection
-        return try {
             val ic = XposedHelpers.callMethod(service, "getCurrentInputConnection")
-                ?: return false
-            (XposedHelpers.callMethod(ic, "commitText", "\n", 1) as? Boolean)
-                ?: false
+            if (ic == null) {
+                log("commitNewLine via InputConnection: " +
+                    "getCurrentInputConnection() returned null")
+            } else {
+                val ok = XposedHelpers.callMethod(ic, "commitText", "\n", 1)
+                    as? Boolean
+                log("commitNewLine via InputConnection: commitText -> $ok")
+                if (ok == true) return true
+            }
         } catch (t: Throwable) {
             log("commitNewLine via InputConnection FAILED: " +
                 "${t.javaClass.name}: ${t.message}")
+        }
+        // 兜底：宿主提交接口 j(CharSequence, wa.a)，全程留痕
+        return try {
+            val candidates = findCommitMethods(service.javaClass)
+            if (candidates.isEmpty()) {
+                log("commitNewLine: no j(CharSequence, *) method on service")
+            }
+            var invoked = false
+            for (jm in candidates) {
+                val params = buildCommitParams(jm.parameterTypes[1])
+                if (params == null) continue
+                log("commitNewLine via host j: invoking " +
+                    "${jm.declaringClass.name}#${jm.name}" +
+                    "(${jm.parameterTypes[0].name}, " +
+                    "${jm.parameterTypes[1].name})")
+                jm.isAccessible = true
+                val ret = jm.invoke(service, "\n", params)
+                invoked = true
+                log("commitNewLine via host j: returned $ret")
+                break
+            }
+            invoked
+        } catch (t: Throwable) {
+            val cause = (t as? java.lang.reflect.InvocationTargetException)
+                ?.targetException
+            log("commitNewLine via host j FAILED: " +
+                "${t.javaClass.name}: ${t.message}" +
+                if (cause != null) {
+                    " (cause: ${cause.javaClass.name}: ${cause.message})"
+                } else {
+                    ""
+                })
             false
         }
     }
