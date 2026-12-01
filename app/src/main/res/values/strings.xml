@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">微信输入法回车发送</string>
+    <string name="app_subtitle">让微信输入法短按回车直接发送、长按换行，全局生效</string>
+
+    <!-- 作用域：微信输入法（唯一 hook 目标）+ 本应用
+         （LSPosed 惯例，设置页自身无 hook 行为） -->
+    <string-array name="xposedscope">
+        <item>com.tencent.wetype</item>
+        <item>io.github.yuxiximyxx.wetypeentersend</item>
+    </string-array>
+</resources>

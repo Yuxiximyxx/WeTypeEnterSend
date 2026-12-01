@@ -1,0 +1,102 @@
+name: Build & Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+          echo "sdkmanager=$SDKMANAGER ANDROID_HOME=$ANDROID_HOME"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          yes | "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" 2>&1 | tail -3
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
+
+      - name: Prepare keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.WETYPEENTERSEND_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "WETYPEENTERSEND_KEYSTORE_BASE64 未配置"; exit 1; fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/wetypeentersend.jks"
+          ls -lh "$RUNNER_TEMP/wetypeentersend.jks"
+
+      - name: Build release
+        env:
+          WETYPEENTERSEND_KEYSTORE_FILE: ${{ runner.temp }}/wetypeentersend.jks
+          WETYPEENTERSEND_STORE_PASSWORD: ${{ secrets.WETYPEENTERSEND_STORE_PASSWORD }}
+          WETYPEENTERSEND_KEY_ALIAS: ${{ secrets.WETYPEENTERSEND_KEY_ALIAS }}
+          WETYPEENTERSEND_KEY_PASSWORD: ${{ secrets.WETYPEENTERSEND_KEY_PASSWORD }}
+        run: bash ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          echo "release apk: $SRC"
+          cp "$SRC" dist/WeTypeEnterSend-1.0.0-release.apk
+          ls -lh dist
+
+      - name: Verify signature
+        run: |
+          SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$SDK/apksigner" verify --print-certs dist/WeTypeEnterSend-1.0.0-release.apk
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wetypeentersend-apk
+          path: dist/*.apk
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: WeTypeEnterSend 1.0.0 — 微信输入法回车发送，全局生效
+          body: |
+            ## 微信输入法回车发送（全局）1.0.0
+
+            让微信输入法在所有应用里短按回车直接发送、
+            长按回车换行。
+
+            为什么需要它：微信输入法自带的「回车键发送」
+            开关只对微信、QQ、企业微信生效，其他应用里
+            回车还是换行。本模块把输入法自己的发送决策
+            扩到全局：回车键进入发送态，短按走输入法
+            自带的发送通道，长按仍是换行。
+
+            使用前两步：
+            1. 在 LSPosed 里给本模块勾选「微信输入法」
+               作用域；
+            2. 强停一次微信输入法（或软重启），让 hook
+               进进程。
+
+            然后在任意应用里打开输入框，回车键应显示
+            「发送」：短按发送、长按换行。笔记、文档
+            这类多行编辑器里回车同样会变发送、换行
+            用长按，这是全局生效的代价。
+
+            仅适配微信输入法 4.0.1（59201）；版本不符
+            时模块只打日志、不做改动。诊断：LSPosed
+            日志搜 [EnterSend]。
+
+            关闭办法：设置页关总开关，或在 LSPosed 里
+            停用模块后强停微信输入法，即恢复原样。
+          files: dist/*.apk
