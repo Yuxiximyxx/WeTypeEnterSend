@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/WeTypeEnterSend-1.0.1-release.apk
+          cp "$SRC" dist/WeTypeEnterSend-1.0.2-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/WeTypeEnterSend-1.0.1-release.apk
+          "$SDK/apksigner" verify --print-certs dist/WeTypeEnterSend-1.0.2-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,43 +68,35 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.1
-          name: WeTypeEnterSend 1.0.1 — 微信输入法回车发送，全局生效
+          tag_name: v1.0.2
+          name: WeTypeEnterSend 1.0.2 — 微信输入法回车发送，全局生效
           body: |
-            ## 微信输入法回车发送（全局）1.0.1
+            ## 微信输入法回车发送（全局）1.0.2（诊断版）
 
-            1.0.1 修三件事（1.0.0 因 hook 安装失败实际未生效）：
-            - hook 安装健壮化：单个 hook 失败不再拖垮全部，
-              并增加兜底挂法；
-            - AI 类输入框（Muse 等）里回车也能发送了：
-              这类编辑器声明的动作是空动作，短按回车原本
-              空转，本版在这种情况下改走标准发送动作；
-            - 长按回车换行真正落地：长按回车键直接输入
-              一个换行（1.0.0 时长按没有任何反应）。
+            本版是诊断版，不追求功能修好。1.0.1 真机日志
+            定案：他手机上微信输入法的运行时类与提取的
+            APK 对不上——决策方法在运行时根本不存在、
+            按键 id 的取法也变了，hook 挂了个空还报了
+            假成功。1.0.2 把运行时真实形态一次打全：
+            - 真实版本号、决策类与服务类的代码来源；
+            - 决策类全部方法签名与父类链、按键类全部
+              方法与字段名；
+            - 长按入口的入参对象取样（字段值全量）；
+            - 安装汇总改成诚实计数：挂到 0 个方法的
+              hook 直接记失败，不再报假 OK。
+            功能逻辑与 1.0.1 相同，多数情况下仍不生效，
+            属预期内；疑似的新决策方法本版只在日志里
+            点名、不挂，下一版据此定挂点再修。
 
-            让微信输入法在所有应用里短按回车直接发送、
-            长按回车换行。
-
-            为什么需要它：微信输入法自带的「回车键发送」
-            开关只对微信、QQ、企业微信生效，其他应用里
-            回车还是换行。本模块把输入法自己的发送决策
-            扩到全局：回车键进入发送态，短按走输入法
-            自带的发送通道，长按仍是换行。
-
-            使用前两步：
-            1. 在 LSPosed 里给本模块勾选「微信输入法」
-               作用域；
-            2. 强停一次微信输入法（或软重启），让 hook
-               进进程。
-
-            然后在任意应用里打开输入框，回车键应显示
-            「发送」：短按发送、长按换行。笔记、文档
-            这类多行编辑器里回车同样会变发送、换行
-            用长按，这是全局生效的代价。
+            需要配合一步：装上后在 LSPosed 里给本模块
+            勾选「微信输入法」作用域 → 强停一次微信
+            输入法 → 在几个应用里随便打字、点几下回车、
+            长按几次回车 → 导出 LSPosed 日志发回。
+            日志搜 [EnterSend]，diag 开头的行就是
+            这次要采的数据。
 
             仅适配微信输入法 4.0.1（59201）；版本不符
-            时模块只打日志、不做改动。诊断：LSPosed
-            日志搜 [EnterSend]。
+            时模块只打日志、不做改动。
 
             关闭办法：设置页关总开关，或在 LSPosed 里
             停用模块后强停微信输入法，即恢复原样。

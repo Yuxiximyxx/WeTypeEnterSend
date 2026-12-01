@@ -10,52 +10,52 @@ import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 
 /**
- * 微信输入法「回车发送 · 全局版」（v1.0.1）。
+ * 微信输入法「回车发送 · 全局版」（v1.0.2 诊断版）。
  *
  * v1.0.0 的教训（2026-12-02 00:46 真机日志定案）：install 里
  * findAndHookMethod(m1, "q", Context, int) 的 exact 解析抛
  * NoSuchMethodError，异常把整个 install 打断——q 挂不上、后面的
  * K 诊断 hook 也没装上，他真机测到的全是微信输入法原生行为
  * （聊天类能发是宿主自己的、长按没换行、AI 输入框不行）。
- * 静态侧 m1.q(Context, int) 明明存在（jadx 产物 utils/m1.java），
- * 疑 Tinker 热修复换类、或 hld 插件 ClassLoader 与
- * lpparam.classLoader 不一致导致运行时签名对不上。
  *
- * v1.0.1 三件事：
- * 1. install 健壮化：宿主 ClassLoader 改从 WxHldService 反查
- *    （它在运行时必然已加载）；每个 hook 独立 try/catch，一个
- *    失败不拖累其他；q 先 exact、失败则把 m1 全部 q 方法签名
- *    打进日志并改 hookAllMethods 兜底；install 末尾打一行
- *    hooks installed summary 汇总各 hook 成败。
- * 2. AI 输入框发不出去的真卡点：短按派发的 actionType 由
- *    m1.t() 现算，Muse 类编辑器（声明 NONE/UNSPECIFIED）下
- *    返回 1，WxHldService.K 原样 performEditorAction(1) 空转。
- *    修法不动 m1.t()（语音/设置/AI 键盘也在调它）：q 改写命中
- *    时置「本会话已改写」标记；K 的 before 里先打日志记原值，
- *    仅当标记为真且 actionType ∈ {0, 1} 时改参为 4
- *    （IME_ACTION_SEND）再放行。标记在 onStartInputView /
- *    onFinishInput 时复位。
- * 3. 长按换行：自绘键盘长按链 o.k2()（门控 btn.getLongClickable()）
- *    → btn.c() → longClickListener → 键盘 d2(btn)，全链没有
- *    回车→换行分支、与键面模式脱钩（v1.0.0 误以为键面发送态
- *    自带长按换行，不成立）。本版在 d2 入口拦截：按键
- *    id == "enter" 且总开关开时，经宿主提交接口
- *    wa.e.j("\n", CommitTextExtraParams) 提交换行并吞掉原分发。
- *    d2 在 selfdraw.o（基类）与 selfdraw.b（QWERTY 系基类）
- *    各有一份实现，两处都挂 before：b 的实例先进 b.d2、命中
- *    就吞掉不会再进 o.d2；直接继承 o 的键盘走 o.d2。
- *    另外在按键下发路径 o.d1(j)（KeyData → 按键属性，含
- *    longClickable 的 b1 赋值处）首次见到 enter 键时打日志记
- *    它原本的 longClickable 值；为 false 且总开关开时置 true，
- *    保证长按链的门控能通过。只动 id == "enter" 的键，不影响
- *    其他键的长按选字。
+ * v1.0.1 三件事（install 健壮化、K 改参修 AI 输入框空转、
+ * d2 长按换行 + d1 补 enter 长按门控）已随 1.0.1 发布。
  *
- * 其余沿用 v1.0.0：q 改写策略（mode == 2 且两处文案都等于
- * 宿主「换行」资源串才改，放过同为 mode 2 的「完成」「确定」；
- * 文案换宿主「发送」资源串、模式取私有 r() 返回值）；总开关
- * XSharedPreferences（entersend / enabled，默认开）；版本门控
- * 59201，不符只打日志不改动；日志 tag [EnterSend] 全走
- * XposedBridge.log；不拦 commitText 管线；全部异常吞掉。
+ * v1.0.1 真机定案（2026-12-02 01:13 日志）：他手机上 WeType 的
+ * 运行时类与提取反编译的 APK 对不上——运行时 m1 根本没有 q
+ * 方法（hookAllMethods 实际挂到 0 个却报了假 OK）、j 没有
+ * getId()（d2 触发 51 次全死在这）、b#d2[j] 与 o#d1[j] 的
+ * 签名不存在；但 WxHldService 的 K / onStartInputView /
+ * onFinishInput 与 o.d2 的 exact 都对得上。系统性结论：这台
+ * 机器上的运行时类形态（疑装机版本已变或 Tinker 换类）不能
+ * 再信静态 jadx，必须先拿到运行时真实方法表再定挂点。
+ *
+ * v1.0.2 是纯诊断版，不追求功能修好，目的只有一个：把运行时
+ * 真实形态一次打全——
+ * 1. install 期类形态诊断（diag 前缀）：WeType 真实
+ *    versionCode/versionName、m1 与 WxHldService 的
+ *    codeSource 与 classloader、m1 全部 declaredMethods 与
+ *    父类链方法/字段名单、selfdraw.j 的全部方法与字段名
+ *    （找 id 的真实存法）；m1 里疑似决策方法（返回
+ *    Pair/Triple 或参数含 Context/EditorInfo）只打 suspect
+ *    点名、不挂，留给下一版。
+ * 2. summary 诚实化：hookAllMethods 的返回集合大小必须
+ *    校验，0 个记 FAIL，不再报假 OK；summary 带各 hook
+ *    实际挂到的方法数。
+ * 3. d2 运行时取样：每进程只取样一次入参 btn 的运行时类名
+ *    与其类/父类链全部字段值（String 与基本类型打值、对象
+ *    打类名）；原 enter 拦截保留但取不到 id 就安静放行，
+ *    同一错误只打一次，不再刷 FAILED。
+ *
+ * 其余 v1.0.1 的东西原样保留：q 改写尝试（mode == 2 且两处
+ * 文案都等于宿主「换行」资源串才改，放过同为 mode 2 的
+ * 「完成」「确定」；文案换宿主「发送」资源串、模式取私有
+ * r() 返回值）、K 改参（会话标记为真且 actionType 属于
+ * {0, 1} 时改 4）、会话标记与 onStartInputView/onFinishInput
+ * 复位、总开关 XSharedPreferences（entersend / enabled，
+ * 默认开）；版本门控 59201，不符只打日志不改动；日志 tag
+ * [EnterSend] 全走 XposedBridge.log；不拦 commitText 管线；
+ * 全部异常吞掉。
  */
 class EnterSendHook : IXposedHookLoadPackage {
 
@@ -88,6 +88,18 @@ class EnterSendHook : IXposedHookLoadPackage {
 
         @Volatile
         private var enterKeySeenLogged = false
+
+        /** d2 入参取样每进程只做一次（v1.0.2 诊断）。 */
+        @Volatile
+        private var d2Sampled = false
+
+        /** d2 侧错误只打一次，避免像 1.0.1 那样刷 51 条 FAILED。 */
+        @Volatile
+        private var d2ErrorLogged = false
+
+        /** d1 侧错误只打一次。 */
+        @Volatile
+        private var d1ErrorLogged = false
 
         private fun log(message: String) {
             try {
@@ -152,16 +164,25 @@ class EnterSendHook : IXposedHookLoadPackage {
             "(module ${BuildConfig.VERSION_NAME})")
     }
 
-    /** 单个 hook 独立执行：失败只记账，不拖累其他 hook。返回成败描述。 */
+    /**
+     * 单个 hook 独立执行：失败只记账，不拖累其他 hook。
+     * block 返回 (挂法, 实际挂到的方法数)；数为 0 直接记 FAIL，
+     * 杜绝 1.0.1 里 hookAllMethods 挂空还报 OK 的假账。
+     */
     private fun runHook(
         name: String,
         results: MutableList<String>,
-        block: () -> String,
+        block: () -> Pair<String, Int>,
     ) {
         try {
-            val how = block()
-            results += "$name=OK($how)"
-            log("hook $name installed ($how)")
+            val (how, count) = block()
+            if (count <= 0) {
+                results += "$name=FAIL($how matched 0 methods)"
+                log("hook $name FAILED: $how matched 0 methods")
+            } else {
+                results += "$name=OK($how x$count)"
+                log("hook $name installed ($how, $count method(s))")
+            }
         } catch (t: Throwable) {
             results += "$name=FAIL(${t.javaClass.simpleName})"
             log("hook $name FAILED: ${t.javaClass.name}: ${t.message}")
@@ -192,11 +213,159 @@ class EnterSendHook : IXposedHookLoadPackage {
         serviceClass = svc
         hostClassLoader = hostCl
 
+        runDiagnostics(hostCl, svc, results)
         installQHook(hostCl, prefs, results)
         installKHook(hostCl, svc, prefs, results)
         installSessionResetHooks(hostCl, svc, results)
         installLongPressHooks(hostCl, prefs, results)
         installEnterBindHook(hostCl, prefs, results)
+    }
+
+    // ---------------------------------------------------------------- 运行时类形态诊断（v1.0.2）
+
+    /**
+     * 把运行时真实形态一次打全（每项一行、diag 前缀）。
+     * 整个诊断在 runHook 的隔离里跑，失败不影响其他 hook。
+     */
+    private fun runDiagnostics(
+        hostCl: ClassLoader,
+        svc: Class<*>?,
+        results: MutableList<String>,
+    ) {
+        runHook("diag", results) {
+            // 真实版本号（versionOk 的门控值也来自同一处，一并核对）
+            val ctx = hostContext()
+            if (ctx != null) {
+                try {
+                    val pi = ctx.packageManager.getPackageInfo(WETYPE_PACKAGE, 0)
+                    log("diag version: versionCode=${pi.longVersionCode} " +
+                        "versionName=${pi.versionName} " +
+                        "(gate expects $TARGET_VERSION_CODE)")
+                } catch (t: Throwable) {
+                    log("diag version FAILED: ${t.javaClass.name}: ${t.message}")
+                }
+            } else {
+                log("diag version: host context unavailable")
+            }
+
+            // WxHldService 的代码来源（与 m1 对比，看是否不同 dex/补丁来源）
+            val service = svc ?: try {
+                XposedHelpers.findClass(SERVICE_CLASS, hostCl)
+            } catch (t: Throwable) {
+                null
+            }
+            if (service != null) {
+                log("diag WxHldService codeSource: " +
+                    "${service.protectionDomain?.codeSource?.location}")
+                log("diag WxHldService classloader: ${service.classLoader}")
+            } else {
+                log("diag WxHldService: class not found")
+            }
+
+            // m1：类形态全量 + 疑似决策方法点名（只点名、不挂）
+            try {
+                val m1 = XposedHelpers.findClass(M1_CLASS, hostCl)
+                log("diag m1 codeSource: " +
+                    "${m1.protectionDomain?.codeSource?.location}")
+                log("diag m1 classloader: ${m1.classLoader}")
+                dumpClassShape("m1", m1)
+                dumpSuspects("m1", m1)
+            } catch (t: Throwable) {
+                log("diag m1 FAILED: ${t.javaClass.name}: ${t.message}")
+            }
+
+            // selfdraw.j：全部方法与字段（找 id 在运行时的真实存法）
+            try {
+                val j = XposedHelpers.findClass(SELF_DRAW_J, hostCl)
+                log("diag j codeSource: " +
+                    "${j.protectionDomain?.codeSource?.location}")
+                log("diag j classloader: ${j.classLoader}")
+                dumpClassShape("j", j)
+            } catch (t: Throwable) {
+                log("diag j FAILED: ${t.javaClass.name}: ${t.message}")
+            }
+            "done" to 1
+        }
+    }
+
+    /**
+     * 打一个类及父类链的形态：本类（depth 0）每个 declaredMethod
+     * 一行带签名；父类逐层打类名 + 方法名名单；每层都打字段名单
+     * （名:类型）。停在 8 层内。
+     */
+    private fun dumpClassShape(tag: String, clazz: Class<*>) {
+        var cls: Class<*>? = clazz
+        var depth = 0
+        while (cls != null && depth < 8) {
+            val c = cls
+            log("diag $tag class[$depth]: ${c.name} (super=${c.superclass?.name})")
+            try {
+                if (depth == 0) {
+                    for (m in c.declaredMethods) {
+                        log("diag $tag method: ${m.name}" +
+                            "(${m.parameterTypes.joinToString { it.simpleName }})" +
+                            "->${m.returnType.simpleName}")
+                    }
+                } else {
+                    val names = c.declaredMethods.joinToString(" | ") { it.name }
+                        .ifEmpty { "<none>" }
+                    log("diag $tag methods[$depth]: $names")
+                }
+            } catch (t: Throwable) {
+                log("diag $tag methods[$depth] enumerate FAILED: ${t.message}")
+            }
+            try {
+                val fields = c.declaredFields.joinToString(" | ") { f ->
+                    "${f.name}:${f.type.simpleName}"
+                }.ifEmpty { "<none>" }
+                log("diag $tag fields[$depth]: $fields")
+            } catch (t: Throwable) {
+                log("diag $tag fields[$depth] enumerate FAILED: ${t.message}")
+            }
+            cls = c.superclass
+            depth++
+        }
+    }
+
+    /**
+     * 在 m1 及其父类链里找疑似回车决策方法：返回类型是
+     * Pair/Triple，或参数含 Context/EditorInfo 的非 void 方法。
+     * 只打 suspect 点名，不挂——下一版据此定挂点。
+     */
+    private fun dumpSuspects(tag: String, clazz: Class<*>) {
+        var cls: Class<*>? = clazz
+        var depth = 0
+        while (cls != null && depth < 8) {
+            val c = cls
+            try {
+                for (m in c.declaredMethods) {
+                    val ret = m.returnType.name
+                    val params = m.parameterTypes
+                    val retHit = ret.contains("Pair") || ret.contains("Triple")
+                    val paramHit = params.any {
+                        it.name.contains("Context") || it.name.contains("EditorInfo")
+                    }
+                    if ((retHit || paramHit) && m.returnType != Void.TYPE) {
+                        log("diag suspect ($tag ${c.simpleName} depth=$depth): " +
+                            "${m.name}(${params.joinToString { it.name }})->$ret")
+                    }
+                }
+            } catch (t: Throwable) {
+                log("diag suspect enumerate FAILED at ${c.name}: ${t.message}")
+            }
+            cls = c.superclass
+            depth++
+        }
+    }
+
+    /** 宿主 Application Context（ActivityThread 反射），仅诊断取版本号用。 */
+    private fun hostContext(): Context? {
+        return try {
+            val at = Class.forName("android.app.ActivityThread")
+            XposedHelpers.callStaticMethod(at, "currentApplication") as? Context
+        } catch (t: Throwable) {
+            null
+        }
     }
 
     // ---------------------------------------------------------------- q 改写
@@ -226,7 +395,7 @@ class EnterSendHook : IXposedHookLoadPackage {
                     m1Class, "q",
                     Context::class.java, Int::class.javaPrimitiveType, qHook,
                 )
-                "exact"
+                "exact" to 1
             } catch (t: Throwable) {
                 // exact 对不上：把运行时 m1 的全部 q 签名打出来定案，再全量兜底
                 val sigs = try {
@@ -242,8 +411,8 @@ class EnterSendHook : IXposedHookLoadPackage {
                 }
                 log("q exact FAILED (${t.javaClass.simpleName}: ${t.message}); " +
                     "declared q methods: $sigs")
-                XposedBridge.hookAllMethods(m1Class, "q", qHook)
-                "allMethods"
+                val hooked = XposedBridge.hookAllMethods(m1Class, "q", qHook)
+                "allMethods" to hooked.size
             }
         }
     }
@@ -324,12 +493,12 @@ class EnterSendHook : IXposedHookLoadPackage {
                     service, "K",
                     Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, kHook,
                 )
-                "exact"
+                "exact" to 1
             } catch (t: Throwable) {
                 log("K exact FAILED (${t.javaClass.simpleName}: ${t.message}); " +
                     "fall back to hookAllMethods")
-                XposedBridge.hookAllMethods(service, "K", kHook)
-                "allMethods"
+                val hooked = XposedBridge.hookAllMethods(service, "K", kHook)
+                "allMethods" to hooked.size
             }
         }
     }
@@ -356,20 +525,24 @@ class EnterSendHook : IXposedHookLoadPackage {
                     service, "onStartInputView",
                     EditorInfo::class.java, Boolean::class.javaPrimitiveType, resetHook,
                 )
-                "exact"
+                "exact" to 1
             } catch (t: Throwable) {
-                XposedBridge.hookAllMethods(service, "onStartInputView", resetHook)
-                "allMethods"
+                val hooked = XposedBridge.hookAllMethods(
+                    service, "onStartInputView", resetHook,
+                )
+                "allMethods" to hooked.size
             }
         }
         runHook("reset:onFinishInput", results) {
             val service = svc ?: XposedHelpers.findClass(SERVICE_CLASS, hostCl)
             try {
                 XposedHelpers.findAndHookMethod(service, "onFinishInput", resetHook)
-                "exact"
+                "exact" to 1
             } catch (t: Throwable) {
-                XposedBridge.hookAllMethods(service, "onFinishInput", resetHook)
-                "allMethods"
+                val hooked = XposedBridge.hookAllMethods(
+                    service, "onFinishInput", resetHook,
+                )
+                "allMethods" to hooked.size
             }
         }
     }
@@ -383,9 +556,25 @@ class EnterSendHook : IXposedHookLoadPackage {
     ) {
         val d2Hook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
+                val btn = param.args.getOrNull(0) ?: return
+                // v1.0.2 取样：每进程只打一次 btn 的运行时类与字段值，
+                // 用来找 id 在运行时到底存在哪个字段里（运行时 j 无 getId）。
+                if (!d2Sampled) {
+                    d2Sampled = true
+                    sampleBtnFields(btn)
+                }
                 try {
-                    val btn = param.args.getOrNull(0) ?: return
-                    val id = XposedHelpers.callMethod(btn, "getId") as? String ?: return
+                    val id = try {
+                        XposedHelpers.callMethod(btn, "getId") as? String
+                    } catch (t: Throwable) {
+                        if (!d2ErrorLogged) {
+                            d2ErrorLogged = true
+                            log("d2: getId() unavailable " +
+                                "(${t.javaClass.simpleName}: ${t.message}); " +
+                                "enter intercept idle, further d2 errors muted")
+                        }
+                        null
+                    } ?: return
                     if (id != "enter") return
                     if (!enabled(prefs)) return
                     val ctx = XposedHelpers.callMethod(param.thisObject, "getContext")
@@ -399,7 +588,11 @@ class EnterSendHook : IXposedHookLoadPackage {
                             "fall through to original d2")
                     }
                 } catch (t: Throwable) {
-                    log("d2 hook FAILED: ${t.javaClass.name}: ${t.message}")
+                    if (!d2ErrorLogged) {
+                        d2ErrorLogged = true
+                        log("d2 hook FAILED (muted after this): " +
+                            "${t.javaClass.name}: ${t.message}")
+                    }
                 }
             }
         }
@@ -414,16 +607,54 @@ class EnterSendHook : IXposedHookLoadPackage {
                 if (jClass != null) {
                     try {
                         XposedHelpers.findAndHookMethod(cls, "d2", jClass, d2Hook)
-                        return@runHook "exact"
+                        return@runHook "exact" to 1
                     } catch (t: Throwable) {
                         log("d2:$label exact FAILED " +
                             "(${t.javaClass.simpleName}: ${t.message}); " +
                             "fall back to hookAllMethods")
                     }
                 }
-                XposedBridge.hookAllMethods(cls, "d2", d2Hook)
-                "allMethods"
+                val hooked = XposedBridge.hookAllMethods(cls, "d2", d2Hook)
+                "allMethods" to hooked.size
             }
+        }
+    }
+
+    /**
+     * d2 入参 btn 的运行时取样（每进程一次）：运行时类名 + 类与
+     * 父类链的全部字段值。基本类型与 String 直接打值，对象只打
+     * 类名。停在 android./java. 系统类之前，避免把 View 的字段
+     * 海量打爆日志。
+     */
+    private fun sampleBtnFields(btn: Any) {
+        try {
+            log("d2 sample: btn runtime class=${btn.javaClass.name}")
+            var cls: Class<*>? = btn.javaClass
+            var depth = 0
+            while (cls != null && depth < 8 &&
+                !cls.name.startsWith("android.") &&
+                !cls.name.startsWith("java.")
+            ) {
+                val c = cls
+                for (f in c.declaredFields) {
+                    val desc = try {
+                        f.isAccessible = true
+                        when (val v = f.get(btn)) {
+                            null -> "null"
+                            is String -> "\"$v\""
+                            is Number, is Boolean, is Char -> v.toString()
+                            else -> "<${v.javaClass.name}>"
+                        }
+                    } catch (t: Throwable) {
+                        "<read failed: ${t.javaClass.simpleName}>"
+                    }
+                    log("d2 sample: ${c.simpleName}.${f.name}:${f.type.simpleName} = $desc")
+                }
+                cls = c.superclass
+                depth++
+            }
+        } catch (t: Throwable) {
+            log("d2 sample FAILED: ${t.javaClass.name}: ${t.message}")
         }
     }
 
@@ -495,7 +726,11 @@ class EnterSendHook : IXposedHookLoadPackage {
                         log("enter key longClickable forced true in d1")
                     }
                 } catch (t: Throwable) {
-                    log("d1 hook FAILED: ${t.javaClass.name}: ${t.message}")
+                    if (!d1ErrorLogged) {
+                        d1ErrorLogged = true
+                        log("d1 hook FAILED (muted after this): " +
+                            "${t.javaClass.name}: ${t.message}")
+                    }
                 }
             }
         }
@@ -509,14 +744,14 @@ class EnterSendHook : IXposedHookLoadPackage {
             if (jClass != null) {
                 try {
                     XposedHelpers.findAndHookMethod(oClass, "d1", jClass, d1Hook)
-                    return@runHook "exact"
+                    return@runHook "exact" to 1
                 } catch (t: Throwable) {
                     log("d1 exact FAILED (${t.javaClass.simpleName}: ${t.message}); " +
                         "fall back to hookAllMethods")
                 }
             }
-            XposedBridge.hookAllMethods(oClass, "d1", d1Hook)
-            "allMethods"
+            val hooked = XposedBridge.hookAllMethods(oClass, "d1", d1Hook)
+            "allMethods" to hooked.size
         }
     }
 }
