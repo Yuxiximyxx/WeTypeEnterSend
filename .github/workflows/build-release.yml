@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/WeTypeEnterSend-1.0.2-release.apk
+          cp "$SRC" dist/WeTypeEnterSend-1.0.3-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/WeTypeEnterSend-1.0.2-release.apk
+          "$SDK/apksigner" verify --print-certs dist/WeTypeEnterSend-1.0.3-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,35 +68,32 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.2
-          name: WeTypeEnterSend 1.0.2 — 微信输入法回车发送，全局生效
+          tag_name: v1.0.3
+          name: WeTypeEnterSend 1.0.3 — 微信输入法回车发送，全局生效
           body: |
-            ## 微信输入法回车发送（全局）1.0.2（诊断版）
+            ## 微信输入法回车发送（全局）1.0.3
 
-            本版是诊断版，不追求功能修好。1.0.1 真机日志
-            定案：他手机上微信输入法的运行时类与提取的
-            APK 对不上——决策方法在运行时根本不存在、
-            按键 id 的取法也变了，hook 挂了个空还报了
-            假成功。1.0.2 把运行时真实形态一次打全：
-            - 真实版本号、决策类与服务类的代码来源；
-            - 决策类全部方法签名与父类链、按键类全部
-              方法与字段名；
-            - 长按入口的入参对象取样（字段值全量）；
-            - 安装汇总改成诚实计数：挂到 0 个方法的
-              hook 直接记失败，不再报假 OK。
-            功能逻辑与 1.0.1 相同，多数情况下仍不生效，
-            属预期内；疑似的新决策方法本版只在日志里
-            点名、不挂，下一版据此定挂点再修。
+            1.0.2 诊断版拿回的运行时形态定案：按键 id
+            的真实取法是 K()（字段 e），长按入口 o.d2
+            是通的；坏的只是决策类在设备构建里改了名、
+            还没定位。本版两件事：
+            - 长按换行真修：长按回车改为提交换行
+              （用运行时真实的按键 id 读法，只挂通的
+              那个长按入口），该有的日志一行不少；
+            - 决策类定向搜寻：装上后日志会打出改名后
+              的决策类候选（diag decision-class
+              candidate 行）与设备真实版本号，短按
+              回车改发送的挂点下一版据此定死。
+            短按回车改发送本版仍未恢复（决策类未定），
+            属预期内；长按换行装上即可验。
 
             需要配合一步：装上后在 LSPosed 里给本模块
             勾选「微信输入法」作用域 → 强停一次微信
-            输入法 → 在几个应用里随便打字、点几下回车、
-            长按几次回车 → 导出 LSPosed 日志发回。
-            日志搜 [EnterSend]，diag 开头的行就是
-            这次要采的数据。
-
-            仅适配微信输入法 4.0.1（59201）；版本不符
-            时模块只打日志、不做改动。
+            输入法 → 在几个应用里打字、长按几次回车
+            （验换行）、短按几下回车 → 导出 LSPosed
+            日志发回。日志搜 [EnterSend]：long-press
+            enter 行验长按，diag 开头的行是决策类
+            搜寻结果。
 
             关闭办法：设置页关总开关，或在 LSPosed 里
             停用模块后强停微信输入法，即恢复原样。
